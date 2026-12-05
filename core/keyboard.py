@@ -42,6 +42,7 @@ VK = {
     "y": 0x59,
     "esc": 0x1B,
     "enter": 0x0D,
+    "space": 0x20,
 }
 
 logger = logging.getLogger("input")
@@ -394,6 +395,13 @@ class KeyboardController:
         self._throttle_notch = self.MAX_NOTCH
         self._throttle_known = True
         self._record("full_speed_reassert", 1.0, 0.0)
+
+    def press_space(self):
+        """Advance a loading screen; never used once the battle HUD is live."""
+        self._ensure_target_focus()
+        self.device.tap("space")
+        self._record("space", self._throttle_notch / self.MAX_NOTCH,
+                     self._rudder_notch / self.MAX_RUDDER_NOTCH)
 
     def toggle_tactical_map(self):
         self._ensure_target_focus()

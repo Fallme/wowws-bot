@@ -595,6 +595,16 @@ class ControlStore:
             ).fetchone()
             return dict(row) if row is not None else None
 
+    def close_stale_running(self):
+        """Mark orphaned running rows as stopped so Stop always has an effect."""
+        with self.lock, self.connection:
+            cursor = self.connection.execute(
+                "UPDATE runs SET status = 'stopped', abandoned = 1, ended_at = ? "
+                "WHERE status = 'running'",
+                (time.time(),),
+            )
+            return cursor.rowcount
+
     def get_resume_candidate(self):
         """Only the most recently started task can own the main Continue key."""
         with self.lock:
@@ -1155,11 +1165,24 @@ class RunnerManager:
         with self.lock:
             self._reconcile()
             if self.process is None:
+                # The runner may have died or been replaced while a running
+                # row stayed behind; Stop must still clear that stale task.
+                cleared = self.store.close_stale_running()
                 candidate = self.store.get_resume_candidate()
-                if candidate is None:
-                    return False
-                self.store.abandon_run(candidate["id"])
-                return True
+                if candidate is not None:
+                    self.store.abandon_run(candidate["id"])
+                if cleared:
+                    try:
+                        STATE_PATH.write_text(json.dumps({
+                            "state": "stopped",
+                            "message": "已终止残留任务",
+                            "run_id": "",
+                            "updated_at": time.time(),
+                        }, ensure_ascii=False), encoding="utf-8")
+                    except Exception:
+                        pass
+                    return True
+                return candidate is not None
             STOP_PATH.write_text("stop", encoding="utf-8")
             if self.run_id:
                 self.store.abandon_run(self.run_id)

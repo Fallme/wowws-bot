@@ -1837,6 +1837,7 @@ def wait_for_battle(
     loading_start_clicks = 0
     loading_ocr_at = 0.0
     loading_ocr_state = False
+    loading_space_at = 0.0
     new_round_state_reset = bool(require_new_round and loading_already_seen)
     if new_round_state_reset:
         observe_battle_phase(bot, None, ScreenState.LOADING)
@@ -1882,6 +1883,17 @@ def wait_for_battle(
             loading_seen = True
             battle_frames = 0
             clock_frames = 0
+            # One space per second helps the loading/cinematic phase reach the
+            # battle HUD sooner; it is never sent once the HUD is live.
+            press_space = getattr(getattr(bot, "gamepad", None), "press_space", None)
+            now_loading = time.monotonic()
+            if press_space is not None and now_loading - loading_space_at >= 1.0:
+                loading_space_at = now_loading
+                try:
+                    if not operation_paused(bot):
+                        press_space()
+                except RuntimeError:
+                    pass
             # Never treat this page as a routine action item.  It carries its
             # own countdown and reaches the live HUD unaided, so the confirmed
             # action is only a rescue for a page that has clearly stopped
