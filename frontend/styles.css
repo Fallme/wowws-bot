@@ -241,3 +241,13 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .operation-inline strong{font:700 16px/1.2 Georgia,"Microsoft YaHei";color:var(--accent);white-space:nowrap}
 .operation-inline p{margin:0;min-width:0;color:var(--muted);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .operation-copy small{display:none}
+
+/* 顶栏压缩为一行：状态紧跟标题，说明文本可省略 */
+.live-section-title{flex-wrap:nowrap!important;gap:12px!important;align-items:center!important;margin-bottom:10px!important}
+.live-section-title>h2{display:flex;align-items:baseline;gap:10px;white-space:nowrap;flex:0 0 auto}
+.stage-title{color:var(--accent);font-weight:800;letter-spacing:.06em}
+.stage-reason{margin:0;flex:1 1 auto;min-width:0;color:var(--muted);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.live-section-title .ocr-toolbar{margin-left:auto}
+/* 日志吃满剩余高度，整页恰好一屏 */
+.live-card>.log-pane{flex:1 1 auto!important;min-height:180px!important}
+.live-card>.log-pane pre{flex:1;min-height:0}
