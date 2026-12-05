@@ -772,18 +772,6 @@ def restore_game_foreground_after_pause(bot: BattleBot, source: str) -> bool:
     if operation_paused(bot):
         logger.info("[USER] 暂停解除时检测到新的用户操作，刷新暂停时间，不切前台")
         return False
-    if "网页" not in source:
-        # Never pull the game in front of the player. The pause ends on its
-        # own only once they are already back in the game window.
-        try:
-            foreground = int(ctypes.windll.user32.GetForegroundWindow() or 0)
-        except Exception:
-            foreground = 0
-        if foreground != int(getattr(bot, "hwnd", 0) or 0):
-            logger.info("[SYSTEM] %s；等待用户回到游戏，不抢前台", source)
-            return False
-        logger.info("[SYSTEM] 用户已在游戏中，恢复控制")
-        return True
     logger.info("[SYSTEM] %s，尝试恢复《战舰世界》前台", source)
     if ensure_bound_game_foreground(bot):
         logger.info("[SYSTEM] 游戏前台已恢复，下一步重新识别当前场景")

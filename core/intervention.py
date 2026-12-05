@@ -112,6 +112,15 @@ def _keyboard_keys() -> tuple[int, ...]:
     return tuple(pressed)
 
 
+def _any_key_down() -> bool:
+    """True while a watched key is physically held (bit 15, not a transition)."""
+    user32 = ctypes.windll.user32
+    for virtual_key in _KEYBOARD_VKS:
+        if int(user32.GetAsyncKeyState(virtual_key)) & 0x8000:
+            return True
+    return False
+
+
 def _key_name(virtual_key: int) -> str:
     if 0x30 <= virtual_key <= 0x39 or 0x41 <= virtual_key <= 0x5A:
         return chr(virtual_key)
@@ -472,6 +481,10 @@ class UserInterventionMonitor:
         if self.resume_path is not None and self.resume_path.exists():
             return False
         if self.pause_path is not None and self.pause_path.exists():
+            return True
+        if _any_key_down():
+            # A held key means the player is still acting; never raise the
+            # game or send input in the middle of their typing.
             return True
         current = time.monotonic() if now is None else float(now)
         return bool(self.latched or current < self.pause_until)
