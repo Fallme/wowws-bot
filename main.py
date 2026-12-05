@@ -33,6 +33,7 @@ from core.tactical_geometry import register_occluded_grid
 from strategy.opening_waypoint import opening_caps, reference_land, safe_leg, select_cap, water_target
 from core.ui import ScreenState
 from core.battle_phase import BattlePhase, BattlePhaseTracker
+from core import frame_monitor
 from core.window import (
     activate_window,
     center_game_cursor,
@@ -1062,6 +1063,15 @@ def classify_battle_continuity_screen(bot, image) -> ScreenState:
             logger.debug("港口按钮文字复核暂不可用", exc_info=True)
     if state not in {ScreenState.PORT, ScreenState.LOADING}:
         return state
+    if state == ScreenState.PORT and backend is not None and callable(port_button):
+        # The real port carries the "加入战斗" label. Reading that one small
+        # button is far cheaper than the clock/health pass below, and it lets
+        # a port frame keep its verdict without spending seconds in OCR.
+        try:
+            if port_button(image) and port_battle_action_point(image, backend) is not None:
+                return state
+        except Exception:
+            logger.debug("港口按钮文字复核暂不可用", exc_info=True)
     if backend is not None:
         try:
             measured = callable(measured_hud) and measured_hud(image)
@@ -3249,6 +3259,8 @@ def configure_opening_autopilot(
                         break
             if geometry is None:
                 _save_navigation_debug(bot, f"tactical_grid_unconfirmed_{attempt_number}", latest_map)
+                frame_monitor.note_event(bot.vision, "m_map_grid_missing",
+                                         f"attempt={attempt_number}")
                 logger.warning("第 %s/3 次最新 M 图格线无法测量；不点击，安全关闭后重新采样", attempt_number)
                 if not normalize_tactical_map_overlay(bot):
                     return defer_setup()
@@ -3256,6 +3268,7 @@ def configure_opening_autopilot(
             zones = getattr(bot, "_battle_capture_zone_layout", None) or opening_caps(
                 bot.vision, tactical_static_frames, player_normalized)
             current = player_normalized
+            pose = None
             if land is not None:
                 mini = bot.vision.find_minimap(latest_map)
                 pose = bot.vision.find_player_pose_on_minimap(mini) if mini is not None else None
@@ -3271,16 +3284,41 @@ def configure_opening_autopilot(
                         return defer_setup()
                     continue
             cap = select_cap(zones, current, player_normalized)
-            # The requested waypoint is the spawn mirror on the enemy side.
-            # The capture circle only supplies the water-mask radius and a
-            # reference point; it must never replace the mirror with the
-            # map-centre objective.
-            if cap:
-                logger.info(
-                    "M 图占领点 %s 仅作水面参考；航点保持出生点镜像 %s",
-                    tuple(round(v, 3) for v in cap["position"]),
-                    tuple(round(v, 3) for v in normalized_target),
-                )
+            # The opening leg heads for the map centre on the enemy side:
+            # 60% of the way from the spawn to its mirror. A full mirror runs
+            # past the objectives and can sit behind the bow.
+            depth = .6
+            normalized_target = (
+                max(.08, min(.92, .5 + (.5 - player_normalized[0]) * depth)),
+                max(.08, min(.92, .5 + (.5 - player_normalized[1]) * depth)),
+            )
+            logger.info(
+                "开局航点指向地图中心靠敌方侧 %s（占领点 %s 仅作参考）",
+                tuple(round(v, 3) for v in normalized_target),
+                tuple(round(v, 3) for v in cap["position"]) if cap else "无",
+            )
+            # The game reverses the ship when the waypoint sits behind the
+            # stern. Keep the same distance but clamp the bearing to 75
+            # degrees off the bow so it turns instead.
+            heading = getattr(pose, "heading", None) if land is not None else None
+            if heading is not None and math.hypot(*heading) > 0:
+                vx, vy = normalized_target[0] - current[0], normalized_target[1] - current[1]
+                span = math.hypot(vx, vy)
+                if span > .01:
+                    base = math.atan2(heading[1], heading[0])
+                    delta = (math.atan2(vy, vx) - base + math.pi) % (2 * math.pi) - math.pi
+                    limit = math.radians(75.0)
+                    if abs(delta) > limit:
+                        turned = base + math.copysign(limit, delta)
+                        normalized_target = (
+                            max(.08, min(.92, current[0] + span * math.cos(turned))),
+                            max(.08, min(.92, current[1] + span * math.sin(turned))),
+                        )
+                        logger.info(
+                            "航点在舰尾方向（偏 %.0f°），改为前方同距离航点 %s，避免倒车",
+                            math.degrees(delta),
+                            tuple(round(v, 3) for v in normalized_target),
+                        )
             safe = water_target(latest_map, geometry, land, current,
                                 normalized_target, cap_radius=cap["radius"] if cap else 0.)
             leg = safe_leg(latest_map, geometry, land, current, safe) if safe else None
@@ -3343,8 +3381,11 @@ def configure_opening_autopilot(
                 tactical_static_frames[-1],
             )
             logger.info(
-                "自动航行落点 (%s/3): local=(%s,%s) backend=%s",
-                attempt_number, local_x, local_y,
+                "自动航行落点 (%s/3): 目标=%s local=(%s,%s) 屏幕=(%s,%s) backend=%s",
+                attempt_number,
+                tuple(round(v, 3) for v in normalized_target),
+                local_x, local_y,
+                rect["left"] + local_x, rect["top"] + local_y,
                 "window_message" if prefer_message_click else "physical",
             )
             clicked = False
@@ -3452,6 +3493,7 @@ def configure_opening_autopilot(
             logger.warning("三次自动驾驶均失败且 M 图尚未安全收尾")
             return defer_setup()
         setattr(bot, "_tactical_map_attempted_this_battle", True)
+        frame_monitor.note_event(bot.vision, "autopilot_setup_failed")
         logger.warning("自动驾驶三次尝试均未确认成功；切换 A/D 驾驶兜底")
         return False
     except Exception as error:
@@ -4057,6 +4099,7 @@ def recover_current_scene(
     trace = blockage_trace(bot, "scene_unknown")
 
     for attempt in range(sample_count):
+        attempt_started = time.monotonic()
         image = None
         if operation_paused(bot):
             logger.info("[USER] 场景恢复暂停，不切窗口、不截取画面")
@@ -4132,6 +4175,13 @@ def recover_current_scene(
                     "允许从当前港口继续，旧局收益/胜负保持未知",
                 )
 
+        logger.info(
+            "恢复检查 %s/%s: %s (%.0fms)",
+            attempt + 1,
+            sample_count,
+            state.value,
+            (time.monotonic() - attempt_started) * 1000.0,
+        )
         if state == ScreenState.UNKNOWN:
             trace.record(image, state=state, action="recognize",
                          attempt=attempt + 1,
@@ -4512,6 +4562,9 @@ def run():
     logger.info("找到游戏窗口: %s", title)
     logger.info("窗口坐标: %s", rect)
     bot = BattleBot(hwnd, ship_config)
+    # Continuous 2 Hz sampling for OCR diagnosis; frames stay in memory and
+    # are only written when a key moment is reported.
+    frame_monitor.attach(bot.vision, hwnd, interval=0.5)
     bot.blockage_diagnostic_root = BLOCKAGE_ROOT
     bot.run_limits = limits
     bot.runtime_reporter = reporter
@@ -4538,6 +4591,9 @@ def run():
     reporter.update("starting", "已找到游戏窗口，正在默认最大化")
     if ensure_bound_game_foreground(bot):
         logger.info("已在启动时最大化游戏窗口；后续切换不再改动窗口位置")
+        # Entering the game starts with the cursor parked in the middle so no
+        # map tooltip or edge control is left hovering over the HUD.
+        center_game_cursor(bot.hwnd)
     else:
         logger.info("暂停或窗口暂不可用，未切换/最大化游戏窗口")
     # Steam may expose the game window before login and port loading finish.
@@ -4549,7 +4605,7 @@ def run():
         # A continued task may already be in combat. Observe the live page
         # before any startup recovery clicks or port-only setup.
         initial_state = recover_current_scene(
-            bot, attempts=6, stable_frames=2, poll_interval=0.2,
+            bot, attempts=4, stable_frames=2, poll_interval=0.15,
             round_in_progress=limits.initial_round_stage in {"entering", "active"},
         )
         logger.info("接续任务即时场景判定: %s", initial_state.value)
@@ -4625,7 +4681,7 @@ def run():
             initial_state = ScreenState.UNKNOWN
         if resume_preflight and initial_state == ScreenState.UNKNOWN:
             initial_state = recover_current_scene(
-                bot, attempts=6, stable_frames=2, poll_interval=0.2,
+                bot, attempts=4, stable_frames=2, poll_interval=0.15,
                 round_in_progress=limits.initial_round_stage in {"entering", "active"},
             )
             if initial_state == ScreenState.UNKNOWN:
@@ -6216,6 +6272,7 @@ def run():
         return 0
     except ShipSelectionError as error:
         logger.error("自定义舰船选择失败: %s", error)
+        frame_monitor.note_event(bot.vision, "ship_selection_failed", str(error))
         reporter.update(
             "failed",
             "未找到指定舰船，请返回网页重新选择",

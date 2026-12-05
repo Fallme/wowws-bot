@@ -8,11 +8,12 @@
     navy: { label: "深蓝", color: "#0e1622" },
     amber: { label: "暖褐", color: "#1c1511" },
     teal: { label: "青灰", color: "#e7efee" },
-    violet: { label: "紫灰", color: "#efedf4" }
+    violet: { label: "紫灰", color: "#efedf4" },
+    pixel: { label: "像素", color: "#0b1018" }
   };
   var ALIASES = { endfield: "light-gold", arknights: "mid-grey" };
   var STORAGE_KEY = "wowsConsoleTheme";
-  var VERSION = "20261029_2";
+  var VERSION = "20261205_a";
   var root = document.documentElement;
   var meta = document.getElementById("themeColorMeta");
   var trigger = document.getElementById("themeTrigger");

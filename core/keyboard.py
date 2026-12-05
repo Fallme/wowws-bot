@@ -274,12 +274,14 @@ class KeyboardController:
     def set_throttle(self, throttle: float):
         """Change engine telegraph without touching native autopilot steering."""
         self._ensure_target_focus()
+        logger.info("[操作] 调速 %.2f → 挡 %s", throttle, self._notch_for(throttle))
         self._set_throttle_notch(self._notch_for(throttle))
         self._record("throttle", throttle, self._rudder_notch / self.MAX_RUDDER_NOTCH)
 
     def reverse_escape(self):
         """Explicit bounded-recovery input; ordinary navigation stays forward-only."""
         self._ensure_target_focus()
+        logger.info("[操作] 倒车脱困")
         if self._throttle_notch != self.FULL_ASTERN:
             self._resynchronize_rudder()
             for _ in range(self.MAX_NOTCH - self.FULL_ASTERN):
@@ -352,11 +354,16 @@ class KeyboardController:
         rudder = self._clamp(rudder)
         # Renew/neutralize the helm before a potentially long telegraph update.
         self._set_rudder(rudder)
+        previous_notch = self._throttle_notch
         try:
             self._set_throttle_notch(self._notch_for(throttle))
         except Exception:
             self.release_steering()
             raise
+        state = (self._notch_for(throttle), int(round(rudder * self.MAX_RUDDER_NOTCH)))
+        if state != getattr(self, "_last_logged_helm", None):
+            logger.info("[操作] 油门挡 %s→%s 舵 %+d", previous_notch, state[0], state[1])
+            self._last_logged_helm = state
         self._record("movement", throttle, self.steering_state()[0])
 
     def steer_left(self, amount: float = 0.7):
@@ -390,6 +397,7 @@ class KeyboardController:
 
     def toggle_tactical_map(self):
         self._ensure_target_focus()
+        logger.info("[操作] 切换战术地图 M")
         self.device.tap("m")
         self._record(
             "toggle_tactical_map",
@@ -547,6 +555,7 @@ class KeyboardController:
         self._ensure_target_focus()
         self.release_steering()
         self._stop_via_astern()
+        logger.info("[操作] 贴岸停车")
         self._record("shore_stop", 0., 0.)
 
     def _stop_via_astern(self):
@@ -558,6 +567,7 @@ class KeyboardController:
 
     def stop(self):
         """Deterministically establish STOP and neutral rudder from any state."""
+        logger.info("[操作] 停车并回中")
         self.release_steering()
         self._ensure_target_focus()
         self.device.key_up("s")

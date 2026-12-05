@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from core import perf
+from core import frame_monitor
 from core.events import EventBus, JsonlEventRecorder
 from core.trajectory import TrajectoryRecorder
 from core.input import create_input_controller
@@ -501,6 +502,8 @@ class BattleBot:
         self._native_autopilot_started_at: float | None = None
         # Recent fresh player positions (normalized) for the console trail.
         self._minimap_trail: deque[tuple[float, float]] = deque(maxlen=240)
+        # OCR frame -> dispatched helm latency, sampled for the console log.
+        self._command_latency_samples: deque[float] = deque(maxlen=40)
         # Consecutive fresh frames whose bow is inside the shoreline margin.
         # One frame is not enough to hand a healthy native route to A/D.
         self._bow_near_streak = 0
@@ -1236,6 +1239,7 @@ class BattleBot:
             or "原生自动航行失效，准备切换小地图闭环驾驶；不再打开M地图"
         )
         self.events.publish("battle.navigation_handoff", tick=self.tick, reason=self.last_movement_reason)
+        frame_monitor.note_event(self.vision, "autopilot_handoff", self.last_movement_reason)
         logger.info("[驾驶接管] %s", self.last_movement_reason)
 
     def _apply_map_center_objective(self, analysis: BattleAnalysis):
@@ -2927,6 +2931,7 @@ class BattleBot:
             self.last_movement_command = None
             self.last_movement_reason = "船头贴岸，停车；确认船尾水域后才允许短倒船"
             self._last_movement_mode = "shore_brake"
+            frame_monitor.note_event(self.vision, "coast_brake", self.last_movement_reason)
             logger.warning(self.last_movement_reason)
         if not fresh or analysis.bow_near_shore:
             self._shore_clear_frames = 0
@@ -3135,8 +3140,9 @@ class BattleBot:
             position = analysis.minimap_player_normalized
             if not analysis.player_pose_cached and position is not None:
                 distance = analysis.minimap_distance_km
+                reach = float(self.ship.get("secondary", {}).get("range", 11.4))
                 contact = (
-                    distance is not None and 0 < distance <= 10.0
+                    distance is not None and 0 < distance <= reach
                     and analysis.nearest_enemy_normalized is not None
                     and analysis.minimap_target_bearing is not None
                     and abs(analysis.minimap_target_bearing) <= 125/180
@@ -3154,10 +3160,13 @@ class BattleBot:
                     and all(self._pursuit_contact_samples)
                     and route_age >= float(self.strategy.get(
                         "opening_autopilot_minimum_seconds", 35.0)))
-                inside_cap = any(
-                    math.dist(position, zone["position"]) <= zone["radius"] * .96
+                # A hostile or neutral (red/white) point is the objective to
+                # take; a friendly green one is not worth slowing for.
+                inside_target_cap = any(
+                    zone.get("state") in {"neutral", "hostile"}
+                    and math.dist(position, zone["position"]) <= zone["radius"] * .96
                     for zone in self._battle_capture_zone_layout)
-                slow_down = contact_ready or inside_cap
+                slow_down = contact_ready or inside_target_cap
             if slow_down and not self._native_slow:
                 throttle_only = getattr(self.gamepad, "set_throttle", None)
                 if throttle_only is not None:
@@ -3193,6 +3202,8 @@ class BattleBot:
                         "自动航行长时间无位移，倒车脱困后交小地图闭环驾驶"
                     )
                     self._last_movement_mode = "autopilot_reverse"
+                    frame_monitor.note_event(self.vision, "autopilot_reverse",
+                                             f"stalled={stalled_for:.0f}s speed={analysis.speed_knots}")
                     logger.warning(
                         "自动航行确认卡住 %.0f 秒（速度 %s 节），倒车 %.0f 秒脱困，"
                         "之后交小地图闭环驾驶",
@@ -3380,6 +3391,15 @@ class BattleBot:
             self.mark_manual_pause()
             return
         self.gamepad.set_movement(command.throttle, command.rudder)
+        if analysis.frame_observed_at is not None:
+            latency_ms = max(0.0, (time.monotonic() - analysis.frame_observed_at) * 1000.0)
+            self._command_latency_samples.append(latency_ms)
+            if len(self._command_latency_samples) == self._command_latency_samples.maxlen:
+                values = list(self._command_latency_samples)
+                logger.info(
+                    "[时延] OCR帧→舵令 n=%d avg=%.0fms max=%.0fms last=%.0fms",
+                    len(values), sum(values) / len(values), max(values), latency_ms,
+                )
         (self._last_applied_rudder, self._rudder_commanded_at,
          self._rudder_release_until) = planned_helm_state
         if self._sync_manual_helm() is None:

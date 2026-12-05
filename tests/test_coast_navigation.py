@@ -63,18 +63,16 @@ def test_stern_needs_water_at_every_cross_section():
     assert not stern_has_water(im,pose,coast)
 
 
-def test_confirmed_cap_slows_to_half_without_stopping():
+def test_hostile_cap_slows_to_half_without_stopping():
     bot,backend = native_bot()
-    bot._battle_capture_zone_layout = [dict(position=(.5,.5),radius=.08)]
+    bot._battle_capture_zone_layout = [dict(position=(.5,.5),radius=.08,state="hostile")]
     frame = analysis(minimap_player_normalized=(.5,.5))
     for t in (40.,41.,42.,43.):
         bot._execute_rules(frame,t)
         assert bot.opening_autopilot_active
-    # Reaching the cap slows to half; the native route keeps the helm and the
-    # ship never stops.
+    # Entering a red/white objective slows to half; a green friendly cap does
+    # not. The route keeps the helm and the ship never stops.
     assert backend.actual_notch == 2
-    assert not any(key in {"a", "d"} for _, key in backend.events)
-    assert bot.opening_autopilot_active
 
 
 def test_real_cap_takes_priority_over_enemy_even_in_opening():

@@ -3576,6 +3576,10 @@ class Vision:
     @perf.timed("场景识别", slow_ms=300)
     def classify_screen(self, image):
         """Classify only states with positive UI evidence; never infer by exclusion."""
+        return self._classify_screen_uncached(image)
+
+    def _classify_screen_uncached(self, image):
+        """Body of :meth:`classify_screen` (kept separate for test doubles)."""
         if image is None or image.size == 0:
             return ScreenState.UNKNOWN
         # Resolve the live HUD before broad reward/modal heuristics. The

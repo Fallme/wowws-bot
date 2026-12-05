@@ -1652,10 +1652,9 @@ def test_opening_autopilot_crosses_center_not_unstable_capture_circle():
     assert events[:2] == ["toggle", "toggle"]
     assert "第1次" in events[2]
     assert len(clicks) == 1
-    # Capture-circle OCR is telemetry only. The first waypoint is the spawn
-    # point mirrored across map centre, so it lands well beyond the centre on
-    # the enemy side; retries fall back toward the centre.
-    assert 970 < clicks[0][0] <= 1100
+    # Capture-circle OCR is telemetry only. The first waypoint heads for the
+    # map centre on the enemy side (60% of the way to the spawn mirror).
+    assert 810 < clicks[0][0] <= 1100
 
 
 def test_opening_autopilot_captures_and_freezes_five_tactical_map_frames():

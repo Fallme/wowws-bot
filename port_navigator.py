@@ -1552,8 +1552,14 @@ def _ocr_name_matches(
     *,
     allow_tier_prefix=False,
     wanted_names=None,
+    _retry=True,
 ):
-    """Return exact normalized OCR matches, joining adjacent split tokens."""
+    """Return exact normalized OCR matches, joining adjacent split tokens.
+
+    A low-confidence frame is read once more at 2x before the caller rejects
+    it: upscaling recovers small glyphs the detector placed but scored below
+    the acceptance threshold.
+    """
     wanted_names = {
         _normalize_ship_name(name)
         for name in (wanted_names or (full_name,))
@@ -1632,6 +1638,18 @@ def _ocr_name_matches(
                 )
                 if len(combined) >= maximum_length:
                     break
+    if not matches and _retry and image is not None and getattr(image, "size", 0):
+        try:
+            bigger = cv2.resize(image, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        except Exception:
+            bigger = None
+        if bigger is not None:
+            matches = _ocr_name_matches(
+                bigger, full_name, backend, max(0.45, minimum_confidence - .15),
+                allow_tier_prefix=allow_tier_prefix,
+                wanted_names=wanted_names, _retry=False)
+            if matches:
+                logger.info("舰名低置信度二次识别命中: %s", full_name)
     return matches
 
 
@@ -1759,8 +1777,30 @@ def is_custom_ship_selected(image, full_name, backend=None, minimum_confidence=0
             max(match[1] for match in matches),
         )
         return True
+    # The wide panel also holds the battle-mode selector; its text dominates
+    # OCR when the card title is briefly animated or repainted after a click.
+    # Re-read just the card's title corner before reporting a miss.
+    card = image[
+        0 : int(height * 0.24),
+        int(width * 0.78) : width,
+    ]
+    matches = _ocr_name_matches(
+        card,
+        full_name,
+        backend,
+        minimum_confidence,
+        allow_tier_prefix=True,
+        wanted_names=_custom_ship_ocr_names(full_name),
+    )
+    if matches:
+        logger.info(
+            "自定义舰船详情复核通过(卡片区): %s confidence=%.3f",
+            full_name,
+            max(match[1] for match in matches),
+        )
+        return True
     try:
-        tokens = list(backend.recognize(detail) or ())
+        tokens = list(backend.recognize(card) or ())
     except Exception:
         tokens = []
     logger.info(
@@ -1914,6 +1954,12 @@ def ensure_selected_ship_commander(
             return False
         image = _capture(hwnd)
         requested_selected = requested_ship_selected(image)
+        if not requested_selected:
+            # The title repaints for a moment after a carousel click; one
+            # fresh frame is enough to separate that from a real mismatch.
+            time.sleep(0.4)
+            image = _capture(hwnd)
+            requested_selected = requested_ship_selected(image)
         if not requested_selected:
             logger.warning(
                 "拒绝召回指挥官：右上角当前舰船不是指定舰船 (%s)",

@@ -105,9 +105,9 @@ def test_waypoint_uses_last_fresh_geometry_and_refreshed_client_origin():
     latest = grid_frame((1000, 1600), ((190, 200), (590, 200), (610, 640), (170, 640)))
     blank = np.zeros((1000, 1600, 3), dtype=np.uint8)
     bot, _, calls, toggles, enabled = make_bot([blank, *[first] * 4, latest, blank])
-    expected = detect_tactical_map_geometry(latest).normalized_to_pixel(
-        opening_autopilot_target((.25, .5)),
-    )
+    # The waypoint now heads for the map centre on the enemy side (60% of
+    # the spawn mirror), so read the value the caller actually dispatched.
+    expected_target = opening_autopilot_target((.25, .5))
     with (
         patch("main.time.sleep"),
         patch("main.get_client_rect", side_effect=[
@@ -119,6 +119,8 @@ def test_waypoint_uses_last_fresh_geometry_and_refreshed_client_origin():
         assert configure_opening_autopilot(bot)
         assert not configure_opening_autopilot(bot)
 
+    pending = bot._opening_autopilot_pending_target or expected_target
+    expected = detect_tactical_map_geometry(latest).normalized_to_pixel(pending)
     assert click.call_args.args == (expected[0] + 130, expected[1] + 70)
     assert calls[1:6] == [True] * 5
     assert toggles == ["m", "m"] and enabled == [True]

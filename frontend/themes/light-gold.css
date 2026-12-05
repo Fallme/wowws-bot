@@ -564,9 +564,9 @@ select:focus-visible,
 }
 
 .radar-island {
-  background: #e2e5e7;
-  border: 1px solid #c6cbce;
-  box-shadow: none;
+  background: #8e9788;
+  border: 1px solid #5d6759;
+  box-shadow: inset 0 0 6px #00000033;
 }
 
 /* ── Light log pane (no large black block) ──────────────── */

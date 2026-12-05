@@ -597,6 +597,7 @@ def physical_click(
         user32.mouse_event(up_flag, 0, 0, 0, 0)
         time.sleep(0.1)
         clicked = True
+        logger.info("[操作] 物理点击 %s (%s,%s) hwnd=%s", button, screen_x, screen_y, hwnd)
         return True
     finally:
         _set_physical_cursor_pos(user32, original.x, original.y)

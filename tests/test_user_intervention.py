@@ -261,7 +261,7 @@ def test_same_process_render_child_is_not_treated_as_window_switch():
     assert monitor.last_trigger == "window_switch"
 
 
-def test_mouse_activity_after_switching_away_extends_and_latches_pause():
+def test_mouse_activity_after_switching_away_does_not_extend_the_pause():
     current_tick = [100]
     foreground = [7]
     monitor = UserInterventionMonitor(
@@ -279,16 +279,15 @@ def test_mouse_activity_after_switching_away_extends_and_latches_pause():
     assert monitor.poll(controller, now=10)
     assert monitor.last_trigger == "window_switch"
 
-    # After the explicit switch, mouse-only use in the other app is continued
-    # user activity and must keep pushing out the five-second quiet deadline.
+    # Mouse-only use in the other window is reading the console, not driving
+    # the game: it must not push out the quiet deadline or latch the pause.
     current_tick[0] += 10
     assert monitor.poll(controller, now=14.0)
-    assert monitor.pause_until == 19.0
-    for now in (18.0, 22.0, 26.0, 30.0):
+    assert monitor.pause_until == 15.0
+    for now in (18.0, 22.0):
         current_tick[0] += 10
-        assert monitor.poll(controller, now=now)
-    assert monitor.latched
-    assert monitor.last_trigger == "background_mouse"
+        assert not monitor.poll(controller, now=now)
+    assert not monitor.latched
 
 
 def test_long_background_pause_auto_resumes_after_returning_to_game():
@@ -299,7 +298,7 @@ def test_long_background_pause_auto_resumes_after_returning_to_game():
         pause_seconds=5,
         latch_seconds=10,
         input_tick_reader=lambda: current_tick[0],
-        keyboard_activity_reader=lambda: False,
+        keyboard_activity_reader=lambda: True,
         foreground_reader=lambda: foreground[0],
     )
     controller = SimpleNamespace(last_injected_tick_ms=9000)

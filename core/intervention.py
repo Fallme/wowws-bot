@@ -378,16 +378,11 @@ class UserInterventionMonitor:
                 self.last_user_input_at = None
             return now < self.pause_until
         # Inside the game, mouse-only activity remains harmless. Once the user
-        # has switched away, every mouse move/click is real continued activity:
-        # extend the five-second quiet window and allow 20 seconds of ongoing
-        # work in the other app to require an explicit Web Continue.
+        # has switched away, mouse movement in the other window (reading the
+        # console, moving between panes) is not deliberate control of the
+        # game, so it must not keep extending the pause: only keyboard input
+        # counts as continued work elsewhere. The explicit switch still pauses.
         if not self._keyboard_activity_reader():
-            if (
-                current_foreground
-                and not self._is_game_foreground(current_foreground)
-                and self.intervention_started_at is not None
-            ):
-                self._note_user_intervention(now, trigger="background_mouse")
             return self.latched or now < self.pause_until
 
         is_automation = self._matches_automation_tick(controller, current_tick)

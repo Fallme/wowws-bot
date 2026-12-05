@@ -1,0 +1,147 @@
+/* Pixel arcade palette: dark cabinet screen, neon cyan/magenta/yellow,
+   hard edges, zero radius and chunky offset shadows. Cosmetic only. */
+
+:root {
+  --bg: #0b1018;
+  --surface: #121a26;
+  --surface-2: #0e1620;
+  --glass: rgba(18, 26, 38, 0.92);
+  --glass-soft: rgba(14, 22, 32, 0.8);
+  --ink: #e8fbff;
+  --ink-2: #b8d9e0;
+  --muted: #7fa8b2;
+  --faint: #5b7d86;
+  --line: #274252;
+  --line-2: #3d6b7e;
+  --accent: #35d6e0;
+  --accent-deep: #0f7f88;
+  --red: #ff4fa3;
+  --radius: 0px;
+}
+
+html { color-scheme: dark; }
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "Consolas", "Cascadia Mono", "Courier New", monospace;
+  letter-spacing: 0.06em;
+  image-rendering: pixelated;
+}
+
+/* CRT scanlines + faint grid, like an arcade cabinet. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(0deg, rgba(53, 214, 224, 0.05) 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(90deg, rgba(53, 214, 224, 0.04) 0 1px, transparent 1px 40px);
+}
+
+::selection { background: var(--accent); color: #04121a; }
+
+.deck-card,
+.preset-card,
+.live-card,
+.totals-card,
+.progress-panel,
+.telemetry-grid > div,
+.log-pane,
+.update-popover,
+.theme-menu {
+  border-radius: 0 !important;
+  border: 2px solid var(--line-2) !important;
+  background: var(--surface) !important;
+  box-shadow: 4px 4px 0 #000 !important;
+}
+
+.masthead h1,
+.section-title h2,
+.operation-banner strong,
+.progress-head strong {
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--accent);
+  text-shadow: 2px 2px 0 #000;
+}
+
+.start-button,
+.stop-button,
+.update-chip,
+.theme-trigger,
+.save-preset-button,
+.limit-tab,
+.ship-selector-tab,
+.tab-switch button {
+  border-radius: 0 !important;
+  border: 2px solid var(--ink) !important;
+  background: var(--surface-2) !important;
+  color: var(--ink) !important;
+  box-shadow: 3px 3px 0 #000 !important;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+.start-button { background: var(--accent) !important; color: #04121a !important; }
+.stop-button { background: var(--red) !important; color: #180410 !important; }
+.start-button:active, .stop-button:active, .update-chip:active,
+.theme-trigger:active, .limit-tab:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 #000 !important; }
+
+.limit-tab.active,
+.ship-selector-tab.active,
+.tab-switch button.active {
+  background: var(--accent) !important;
+  color: #04121a !important;
+}
+
+input[type="text"], input[type="number"], select {
+  border-radius: 0 !important;
+  border: 2px solid var(--line-2) !important;
+  background: #06111a !important;
+  color: var(--ink) !important;
+  font-family: inherit;
+}
+
+.log-pane pre {
+  font-family: inherit;
+  color: #9be9f2;
+  background: #05101a !important;
+}
+
+.route-visual {
+  border: 2px solid var(--line-2);
+  background:
+    repeating-linear-gradient(0deg, rgba(53, 214, 224, 0.06) 0 1px, transparent 1px 16px),
+    repeating-linear-gradient(90deg, rgba(53, 214, 224, 0.06) 0 1px, transparent 1px 16px),
+    #07131d;
+}
+
+.radar-island {
+  background: #2f5b52 !important;
+  border: 1px solid #5ff0c0 !important;
+  box-shadow: 0 0 4px #35d6e066 !important;
+}
+
+.radar-zone.hostile { border-color: #ff4fa3; background: #ff4fa322; color: #ffb3d6; }
+.radar-zone.friendly { border-color: #5ff0c0; background: #5ff0c022; color: #b9ffe4; }
+.radar-zone.neutral { border-color: #e8fbff; background: #e8fbff18; color: #ffffff; }
+
+.map-track { background: #ffd23f !important; box-shadow: 0 0 6px #ffd23f88; }
+.ship-marker { background: #ffd23f; box-shadow: 0 0 0 2px #04121a, 0 0 8px #ffd23f; }
+
+.system-chip, .readiness, .prep-report, .run-id-line, .task-badge {
+  border-radius: 0 !important;
+  border: 2px solid var(--line-2) !important;
+  box-shadow: 3px 3px 0 #000;
+}
+
+h1, h2, strong, b { text-shadow: 1px 1px 0 #0008; }
+
+/* Keep the OCR "starting" spinner alive: the shared base theme disables
+   every animation with !important. */
+#ocrRuntimeStatus.pending::after {
+  animation: ocr-start-spin .8s linear infinite !important;
+}
+@keyframes ocr-start-spin { to { transform: rotate(360deg); } }
