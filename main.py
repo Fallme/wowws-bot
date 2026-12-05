@@ -3346,6 +3346,18 @@ def configure_opening_autopilot(
                 continue
             logger.info("M 图目标%s %s，已核实水面航点 %s", "占领点" if cap else "敌方半区",
                         normalized_target, safe)
+            if safe is not None and math.dist(leg, normalized_target) > .18:
+                # A detour that far from the requested point is a different
+                # destination (the ship runs to a map edge). Click the
+                # verified water endpoint instead; the game's own router
+                # avoids the coastlines from there.
+                logger.info(
+                    "绕岛转向点 %s 偏离目标 %.2f，改为直接点击已验证的水面终点 %s",
+                    tuple(round(v, 3) for v in leg),
+                    math.dist(leg, normalized_target),
+                    tuple(round(v, 3) for v in safe),
+                )
+                leg = safe
             intermediate = math.dist(leg, safe) > .012
             if intermediate:
                 logger.info("直达航段穿过岸线安全余量；先到绕岛转向点 %s", leg)

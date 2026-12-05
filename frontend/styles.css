@@ -208,3 +208,24 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .ship-marker{width:22px;height:26px;color:#f2fdff;filter:drop-shadow(0 0 7px #9ff6ff)}
 .route-node.goal{color:#ffd27a;border-color:#b98d45;background:#1a1207e6;font-weight:700}
 .enemy-marker{font-size:13px;text-shadow:0 0 3px #000,0 0 9px #ff5d4f}
+
+/* ── 当前状态标题合并 + 更大的实时日志 + CLI 式加载动画 ───────── */
+.live-section-title>div{display:flex;align-items:baseline;gap:10px}
+.live-section-title>div small{display:inline;margin:0}
+.live-card>.log-pane{flex:1 1 280px!important;min-height:240px!important}
+.live-card>.log-pane pre{font-size:11px!important;line-height:1.7!important}
+@media(max-height:860px){.live-card>.log-pane{min-height:170px!important}}
+/* 旧的转圈小图标取消，加载态改用日志里的省略号动画 */
+.prep-report i{display:none!important}
+.prep-report{padding-left:12px}
+.prep-report #prepDetail::after{
+  display:inline-block;width:1.6em;text-align:left;content:"";
+  animation:cli-dots 1.2s steps(1,end) infinite!important;
+}
+@keyframes cli-dots{
+  0%{content:""}
+  25%{content:"."}
+  50%{content:".."}
+  75%{content:"..."}
+  100%{content:""}
+}
