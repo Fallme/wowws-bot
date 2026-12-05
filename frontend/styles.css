@@ -229,3 +229,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
   75%{content:"..."}
   100%{content:""}
 }
+
+/* 当前状态标题只保留标题本身 */
+.live-section-title>span,
+.live-section-title>div>small{display:none!important}

@@ -3284,14 +3284,19 @@ def configure_opening_autopilot(
                         return defer_setup()
                     continue
             cap = select_cap(zones, current, player_normalized)
-            # The opening leg heads for the map centre on the enemy side:
-            # 60% of the way from the spawn to its mirror. A full mirror runs
-            # past the objectives and can sit behind the bow.
-            depth = .6
-            normalized_target = (
-                max(.08, min(.92, .5 + (.5 - player_normalized[0]) * depth)),
-                max(.08, min(.92, .5 + (.5 - player_normalized[1]) * depth)),
-            )
+            # The opening leg heads for a point just past the map centre on
+            # the enemy side: centre plus 15% of the map in the direction
+            # opposite the spawn. Close to the middle, never at an edge.
+            dx, dy = .5 - player_normalized[0], .5 - player_normalized[1]
+            distance = math.hypot(dx, dy)
+            reach = .15
+            if distance > 1e-6:
+                normalized_target = (
+                    max(.08, min(.92, .5 + dx / distance * reach)),
+                    max(.08, min(.92, .5 + dy / distance * reach)),
+                )
+            else:
+                normalized_target = (.5, .5)
             logger.info(
                 "开局航点指向地图中心靠敌方侧 %s（占领点 %s 仅作参考）",
                 tuple(round(v, 3) for v in normalized_target),

@@ -395,6 +395,8 @@ class UserInterventionMonitor:
             and time.monotonic() <= self._automation_keyboard_quiet_until
         )
         if not is_automation and not is_late_automation:
+            if current_foreground and not self._is_game_foreground(current_foreground):
+                logger.info("[USER] 后台键盘操作，延长静默暂停")
             self._note_user_intervention(now, trigger="keyboard")
         return self.latched or now < self.pause_until
 
