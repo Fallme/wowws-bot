@@ -26,27 +26,37 @@ def main():
     height = 120
     root.geometry(f"{width}x{height}+{(screen_w - width) // 2}+8")
 
-    bar = tk.Frame(root, bg="#f5f6f7", height=24)
+    bar = tk.Frame(root, bg="#f7f8f9", height=30)
     bar.pack(fill="x", side="top")
-    title = tk.Label(bar, text="实时日志", bg="#f5f6f7", fg="#111315",
-                     font=("Microsoft YaHei UI", 9))
-    title.pack(side="left", padx=10)
+    chip = tk.Frame(bar, bg="#d9b24c", width=4, height=18)
+    chip.pack(side="left", padx=(10, 8))
+    title = tk.Label(bar, text="实时日志", bg="#f7f8f9", fg="#111315",
+                     font=("Microsoft YaHei UI", 10, "bold"))
+    title.pack(side="left")
 
     def close(_event=None):
         root.destroy()
 
-    tk.Button(bar, text="×", command=close, bg="#f5f6f7", fg="#3f444a",
-              relief="flat", bd=0, font=("Consolas", 12)).pack(side="right", padx=6)
+    close_btn = tk.Label(bar, text="×", bg="#f7f8f9", fg="#7c8288",
+                         font=("Microsoft YaHei UI", 12), cursor="hand2", padx=8)
+    close_btn.pack(side="right", padx=(0, 4))
+    close_btn.bind("<Button-1>", close)
+    close_btn.bind("<Enter>", lambda _e: close_btn.configure(bg="#c1453b", fg="#ffffff"))
+    close_btn.bind("<Leave>", lambda _e: close_btn.configure(bg="#f7f8f9", fg="#7c8288"))
 
     alpha_var = tk.DoubleVar(value=0.92)
+    tk.Label(bar, text="透明度", bg="#f7f8f9", fg="#a0a5aa",
+             font=("Microsoft YaHei UI", 9)).pack(side="right", padx=(0, 2))
     tk.Scale(bar, from_=0.3, to=1.0, resolution=0.02, orient="horizontal",
-             variable=alpha_var, showvalue=False, length=80, bg="#f5f6f7",
-             fg="#7c8288", highlightthickness=0, bd=0,
+             variable=alpha_var, showvalue=False, length=76, bg="#f7f8f9",
+             fg="#7c8288", troughcolor="#e4e6e8", highlightthickness=0, bd=0,
              command=lambda _v: root.attributes("-alpha", alpha_var.get())).pack(side="right")
 
     tk.Frame(root, bg="#d9b24c", height=2).pack(fill="x", side="top")
 
-    text = tk.Text(root, bg="#ffffff", fg="#1d2a33", insertbackground="#1d2a33",
+    body = tk.Frame(root, bg="#ffffff", padx=8, pady=6)
+    body.pack(fill="both", expand=True)
+    text = tk.Text(body, bg="#ffffff", fg="#1d2a33", insertbackground="#1d2a33",
                    relief="flat", bd=0, wrap="word", font=("Consolas", 10))
     text.pack(fill="both", expand=True)
     text.configure(state="disabled")
@@ -83,12 +93,25 @@ def main():
     if parent:
         hwnd = int(parent)
 
+    gdi32 = ctypes.windll.gdi32
+
+    def round_corners():
+        try:
+            w, h = root.winfo_width(), root.winfo_height()
+            region = gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, 14, 14)
+            user32.SetWindowRgn(hwnd, region, True)
+        except Exception:
+            pass
+        root.after(800, round_corners)
+
     def keep_topmost():
         try:
             user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010)
         except Exception:
             pass
         root.after(1200, keep_topmost)
+
+    round_corners()
 
     keep_topmost()
 
