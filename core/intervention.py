@@ -299,8 +299,9 @@ class UserInterventionMonitor:
                 )
         if self.latched and not was_latched:
             logger.warning(
-                "[USER] 连续操作达到 %.0f 秒，已强制暂停；需在控制台或浮窗点击“继续”",
-                self.latch_seconds,
+                "[USER] 已累计暂停 %.0f 秒（阈值 %.0f 秒），转为强制暂停；"
+                "需在控制台或浮窗点击“继续”",
+                now - (self.intervention_started_at or now), self.latch_seconds,
             )
 
     @staticmethod
@@ -365,9 +366,13 @@ class UserInterventionMonitor:
             self._last_countdown = None
             return
         seconds = int(math.ceil(self.pause_until - now))
+        elapsed = max(0.0, now - (self.intervention_started_at or now))
         if seconds != getattr(self, "_last_countdown", None):
             self._last_countdown = seconds
-            logger.info("[USER] 暂停中，等待 %d 秒静默后自动继续", seconds)
+            logger.info(
+                "[USER] 暂停中：已暂停 %.0f 秒，静默剩余 %d 秒（累计满 %.0f 秒转强制暂停）",
+                elapsed, seconds, self.latch_seconds,
+            )
 
     def poll(self, controller, now: float | None = None) -> bool:
         now = time.monotonic() if now is None else float(now)
