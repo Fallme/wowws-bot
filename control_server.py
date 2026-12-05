@@ -1178,6 +1178,19 @@ class RunnerManager:
                 return False
             PAUSE_PATH.unlink(missing_ok=True)
             RESUME_PATH.write_text("resume", encoding="utf-8")
+            # Bring the game back as soon as the user continues, so the
+            # runner's next poll finds it in front and resumes OCR instead of
+            # waiting on a window it never raises.
+            try:
+                windows = find_game_window()
+                if windows:
+                    from core.window import ensure_game_window_foreground
+                    if ensure_game_window_foreground(int(windows[0][0])):
+                        logger.info("网页继续：已将游戏切回前台")
+                    else:
+                        logger.info("网页继续：游戏前台切换未完成，交由运行进程重试")
+            except Exception:
+                logger.debug("网页继续时切换游戏前台失败", exc_info=True)
             return True
 
     def pause(self):

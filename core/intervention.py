@@ -88,6 +88,42 @@ def _same_game_surface(target: int, foreground: int) -> bool:
         return False
 
 
+_LAST_KEYS: tuple[int, ...] = ()
+
+_KEYBOARD_VKS = tuple(
+    list(range(0x30, 0x3A))          # 0-9
+    + list(range(0x41, 0x5B))        # A-Z
+    + [0x08, 0x09, 0x0D, 0x1B, 0x20, 0x25, 0x26, 0x27, 0x28,
+       0x10, 0x11, 0x12, 0x14, 0x5B, 0x5C, 0x2C, 0x2E, 0x2D, 0x24, 0x23]
+    + list(range(0xA0, 0xA6))        # L/R Shift、Ctrl、Alt
+    + list(range(0x70, 0x7C))        # F1-F12
+    + [0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xDB, 0xDC, 0xDD, 0xDE, 0xE2]
+)
+
+
+def _keyboard_keys() -> tuple[int, ...]:
+    """Return the virtual-key codes that transitioned since the last query."""
+    user32 = ctypes.windll.user32
+    pressed = []
+    for virtual_key in _KEYBOARD_VKS:
+        if int(user32.GetAsyncKeyState(virtual_key)) & 0x0001:
+            pressed.append(virtual_key)
+    return tuple(pressed)
+
+
+def _key_name(virtual_key: int) -> str:
+    if 0x30 <= virtual_key <= 0x39 or 0x41 <= virtual_key <= 0x5A:
+        return chr(virtual_key)
+    return {
+        0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x1B: "Esc", 0x20: "Space",
+        0x25: "Left", 0x26: "Up", 0x27: "Right", 0x28: "Down",
+        0x10: "Shift", 0xA0: "LShift", 0xA1: "RShift",
+        0x11: "Ctrl", 0xA2: "LCtrl", 0xA3: "RCtrl",
+        0x12: "Alt", 0xA4: "LAlt", 0xA5: "RAlt",
+        0x5B: "Win", 0x5C: "RWin",
+    }.get(virtual_key) or f"VK{virtual_key:02X}"
+
+
 def _keyboard_activity() -> bool:
     """Return whether any real/injected keyboard key changed since last poll.
 
@@ -96,16 +132,21 @@ def _keyboard_activity() -> bool:
     scanning keyboard virtual-key codes lets ordinary mouse movement/clicks be
     ignored without installing a global hook.
     """
+    global _LAST_KEYS
     user32 = ctypes.windll.user32
-    active = False
-    for virtual_key in range(0x08, 0xFF):
+    pressed = []
+    # Query only real keys. Scanning every VK code reported phantom transitions
+    # for unmapped values, which kept "keyboard activity" true and blocked the
+    # quiet-period resume.
+    for virtual_key in _KEYBOARD_VKS:
         # Bit 0 means the key transitioned since our previous query. Bit 15
         # only means that it is currently down. Treating bit 15 as activity
         # made a held/stale key look new whenever an automated cursor move
         # changed GetLastInputInfo, so the bot cancelled its own UI click.
         if int(user32.GetAsyncKeyState(virtual_key)) & 0x0001:
-            active = True
-    return active
+            pressed.append(virtual_key)
+    _LAST_KEYS = tuple(pressed)
+    return bool(pressed)
 
 
 def _tick_distance(left: int, right: int) -> int:
@@ -253,7 +294,7 @@ class UserInterventionMonitor:
                 )
         if self.latched and not was_latched:
             logger.warning(
-                "[USER] 连续操作达到 %.0f 秒，已锁定暂停；网页“继续”或回到游戏后静默可恢复",
+                "[USER] 连续操作达到 %.0f 秒，已强制暂停；需在控制台或浮窗点击“继续”",
                 self.latch_seconds,
             )
 
@@ -350,28 +391,9 @@ class UserInterventionMonitor:
 
         if previous_tick is None or current_tick == previous_tick:
             if self.latched:
-                # When the user returns to the actual game after a long
-                # background session, wait for one ordinary quiet period and
-                # then resume automatically.  A latch created while typing in
-                # the game remains manual-only, and Web pause is always
-                # explicit, so this never steals focus from active input.
-                if (
-                    self._latched_while_away
-                    and not self.web_paused
-                    and self._is_game_foreground(current_foreground)
-                    and self.last_user_input_at is not None
-                    and now - self.last_user_input_at >= self.pause_seconds
-                ):
-                    self.latched = False
-                    self._latched_while_away = False
-                    self.pause_until = 0.0
-                    self.intervention_started_at = None
-                    self.last_user_input_at = None
-                    self.last_trigger = "auto_foreground_resume"
-                    logger.info(
-                        "[SYSTEM] 用户已回到游戏且保持静默，自动解除切屏暂停"
-                    )
-                    return False
+                # A long interaction is a forced pause: it only ends with an
+                # explicit Continue from the console or the floating window,
+                # never by simply returning to the game.
                 return True
             if now >= self.pause_until and self.intervention_started_at is not None:
                 self.intervention_started_at = None
@@ -395,8 +417,12 @@ class UserInterventionMonitor:
             and time.monotonic() <= self._automation_keyboard_quiet_until
         )
         if not is_automation and not is_late_automation:
-            if current_foreground and not self._is_game_foreground(current_foreground):
-                logger.info("[USER] 后台键盘操作，延长静默暂停")
+            if now - getattr(self, "_last_key_log", 0.0) >= 1.0:
+                self._last_key_log = now
+                pressed = " ".join(_key_name(key) for key in _LAST_KEYS) or "按键"
+                where = ("游戏内" if self._is_game_foreground(current_foreground)
+                         else "后台窗口")
+                logger.info("[USER] 键盘操作(%s): %s；暂停自动流程", where, pressed)
             self._note_user_intervention(now, trigger="keyboard")
         return self.latched or now < self.pause_until
 

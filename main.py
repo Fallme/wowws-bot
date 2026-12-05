@@ -1835,6 +1835,8 @@ def wait_for_battle(
     loading_start_dwell_since = None
     loading_start_quiet_since = None
     loading_start_clicks = 0
+    loading_ocr_at = 0.0
+    loading_ocr_state = False
     new_round_state_reset = bool(require_new_round and loading_already_seen)
     if new_round_state_reset:
         observe_battle_phase(bot, None, ScreenState.LOADING)
@@ -1886,8 +1888,14 @@ def wait_for_battle(
             # advancing.  The strict gate is mandatory here: the loose green-bar
             # test also fires on port sub-pages that have no start action at
             # all, and a stray physical click there is not recoverable.
-            if loading_start_confirmed(bot, image):
-                now = time.monotonic()
+            # The start-action OCR costs ~0.6 s per frame; sample it once a
+            # second and reuse the verdict, so a long loading page does not
+            # spend the whole transition in OCR.
+            now = time.monotonic()
+            if now - loading_ocr_at >= 1.0:
+                loading_ocr_at = now
+                loading_ocr_state = loading_start_confirmed(bot, image)
+            if loading_ocr_state:
                 loading_start_quiet_since = None
                 if loading_start_dwell_since is None:
                     loading_start_dwell_since = now
@@ -2895,27 +2903,51 @@ def acknowledge_automation_input(bot: BattleBot) -> None:
         acknowledge(getattr(bot, "gamepad", None))
 
 
-def tactical_map_is_open(bot: BattleBot, image) -> bool:
-    """Confirm M from its measured grid or explicit instructions anywhere."""
-    if image is None or image.size == 0:
-        return False
+def _tactical_map_evidence(bot: BattleBot, image):
+    """Collect independent proofs that the tactical map is open."""
+    evidence = set()
     if detect_tactical_map_geometry(image) is not None:
-        return True
+        evidence.add("grid")
     backend = getattr(getattr(bot, "distance_reader", None), "backend", None)
     if backend is None:
+        return evidence
+    height, width = image.shape[:2]
+
+    def read(crop):
+        try:
+            return "".join(
+                "".join(str(token.text or "").split())
+                for token in backend.recognize(crop) or []
+                if float(getattr(token, "confidence", 0.0)) >= 0.50
+            )
+        except Exception:
+            logger.debug("战术地图证据 OCR 失败", exc_info=True)
+            return ""
+
+    right = read(image[:, int(width * .72):])
+    if any(text in right for text in (
+        "自动驾驶控制", "离开战术地图模式", "设置自动航行",
+        "快速消息", "双击", "发送快速指令",
+    )):
+        evidence.add("help_panel")
+    bottom = read(image[int(height * .90):, :])
+    if sum(char.isdigit() for char in bottom) >= 6:
+        evidence.add("bottom_numbers")
+    return evidence
+
+
+def tactical_map_is_open(bot: BattleBot, image) -> bool:
+    """Confirm M from any two independent pieces of map evidence."""
+    if image is None or image.size == 0:
         return False
     try:
-        combined = "".join(
-            "".join(str(token.text or "").split())
-            for token in backend.recognize(image) or []
-            if float(getattr(token, "confidence", 0.0)) >= 0.55
-        )
-        return any(text in combined for text in (
-            "自动驾驶控制", "离开战术地图模式", "设置自动航行",
-        ))
+        evidence = _tactical_map_evidence(bot, image)
     except Exception:
-        logger.debug("战术地图说明/网格 OCR 失败", exc_info=True)
+        logger.debug("战术地图证据检查失败", exc_info=True)
         return False
+    # The measured grid or the right-side help panel is decisive on its own;
+    # any two weaker signals also suffice.
+    return bool(evidence & {"grid", "help_panel"}) or len(evidence) >= 2
 
 
 def normalize_tactical_map_overlay(bot: BattleBot) -> bool:
@@ -4425,7 +4457,7 @@ def wait_for_web_resume(
                 web_paused or (intervention is not None and intervention.latched)
             ),
             movement_mode="manual_pause",
-            movement_reason="保持现有船速与舵位；5秒静默后自动恢复，持续20秒后回到游戏静默恢复或点击网页继续",
+            movement_reason="保持现有船速与舵位；5秒无按键自动恢复，连续操作20秒后强制暂停，需点继续",
         )
     window_missing_reported = False
     foreground_retry_reported = False

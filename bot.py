@@ -2827,7 +2827,7 @@ class BattleBot:
         self.last_movement_reason = (
             f"{pause_source}：停止截图、切窗和全部游戏指令；"
             + (
-                "等待网页继续或回到游戏后静默恢复"
+                "强制暂停：需在控制台或浮窗点击继续"
                 if latched
                 else (
                     f"静默 {float(getattr(self.intervention, 'pause_seconds', 5.0)):.0f} "
@@ -2854,7 +2854,7 @@ class BattleBot:
             )
         if latched and not was_latched and not web_paused:
             logger.warning(
-                "[USER] 持续切屏/键盘/后台鼠标操作达到 %.0f 秒，已锁定暂停；网页继续或回到游戏后静默恢复",
+                " [USER] 持续切屏/键盘/后台鼠标操作达到 %.0f 秒，已强制暂停；需在控制台或浮窗点击继续",
                 float(getattr(self.intervention, "latch_seconds", 20.0)),
             )
 
@@ -3396,11 +3396,16 @@ class BattleBot:
         if analysis.frame_observed_at is not None:
             latency_ms = max(0.0, (time.monotonic() - analysis.frame_observed_at) * 1000.0)
             self._command_latency_samples.append(latency_ms)
+            logger.info(
+                "[时延] OCR帧→舵令 %.0fms（油门挡 %d 舵 %+.1f）",
+                latency_ms, self.gamepad._throttle_notch if hasattr(self.gamepad, "_throttle_notch") else -9,
+                command.rudder,
+            )
             if len(self._command_latency_samples) == self._command_latency_samples.maxlen:
                 values = list(self._command_latency_samples)
                 logger.info(
-                    "[时延] OCR帧→舵令 n=%d avg=%.0fms max=%.0fms last=%.0fms",
-                    len(values), sum(values) / len(values), max(values), latency_ms,
+                    "[时延汇总] n=%d avg=%.0fms max=%.0fms",
+                    len(values), sum(values) / len(values), max(values),
                 )
         (self._last_applied_rudder, self._rudder_commanded_at,
          self._rudder_release_until) = planned_helm_state

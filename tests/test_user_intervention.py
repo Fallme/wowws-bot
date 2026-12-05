@@ -289,13 +289,15 @@ def test_mouse_activity_after_switching_away_does_not_extend_the_pause():
     assert not monitor.latched
 
 
-def test_long_background_pause_auto_resumes_after_returning_to_game():
+def test_long_background_pause_requires_explicit_continue(tmp_path):
     current_tick = [100]
     foreground = [7]
+    resume_path = tmp_path / "resume.request"
     monitor = UserInterventionMonitor(
         7,
         pause_seconds=5,
         latch_seconds=10,
+        resume_path=resume_path,
         input_tick_reader=lambda: current_tick[0],
         keyboard_activity_reader=lambda: True,
         foreground_reader=lambda: foreground[0],
@@ -311,13 +313,17 @@ def test_long_background_pause_auto_resumes_after_returning_to_game():
         assert monitor.poll(controller, now=now)
     assert monitor.latched
 
-    # Returning to the game is not enough by itself; the return key event is
-    # consumed first and a full quiet period must still elapse.
+    # Returning to the game and staying quiet no longer clears a forced
+    # pause: only an explicit Continue request does.
     foreground[0] = 7
     current_tick[0] += 10
     assert monitor.poll(controller, now=26)
     assert monitor.latched
-    assert not monitor.poll(controller, now=31.1)
+    assert monitor.poll(controller, now=40)
+
+    resume_path.write_text("resume", encoding="utf-8")
+    assert not monitor.poll(controller, now=41)
+    assert monitor.resumed_from_web
     assert not monitor.latched
 
 

@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parent.parent
 LOG = ROOT / "data" / "runtime.log"
 TAIL_LINES = 400
 STATE = ROOT / "data" / "log_overlay.json"
+PAUSE_FILE = ROOT / "data" / "pause.request"
+RESUME_FILE = ROOT / "data" / "resume.request"
 
 
 def main():
@@ -63,6 +65,29 @@ def main():
     def close(_event=None):
         save_state()
         root.destroy()
+
+    def request_pause():
+        try:
+            PAUSE_FILE.write_text("pause", encoding="utf-8")
+            RESUME_FILE.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    def request_resume():
+        try:
+            RESUME_FILE.write_text("resume", encoding="utf-8")
+            PAUSE_FILE.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    for text, command, colour in (("暂停", request_pause, "#7c8288"),
+                                  ("继续", request_resume, "#2f7d5a")):
+        label = tk.Label(bar, text=text, bg="#f7f8f9", fg=colour,
+                         font=("Microsoft YaHei UI", 9), cursor="hand2", padx=7)
+        label.pack(side="left", padx=(6, 0))
+        label.bind("<Button-1>", lambda _e, c=command: c())
+        label.bind("<Enter>", lambda _e, w=label: w.configure(bg="#e6ebee"))
+        label.bind("<Leave>", lambda _e, w=label: w.configure(bg="#f7f8f9"))
 
     close_btn = tk.Label(bar, text="×", bg="#f7f8f9", fg="#7c8288",
                          font=("Microsoft YaHei UI", 12), cursor="hand2", padx=8)
