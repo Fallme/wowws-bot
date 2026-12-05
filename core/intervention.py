@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes
 import logging
+import math
 import os
 from pathlib import Path
 import time
@@ -282,9 +283,13 @@ class UserInterventionMonitor:
             or now - self.last_user_input_at > self.pause_seconds
         ):
             self.intervention_started_at = now
+        was_paused = self.pause_until > now
         self.last_trigger = trigger
         self.last_user_input_at = now
         self.pause_until = now + self.pause_seconds
+        if was_paused and not self.latched:
+            logger.info("[USER] 新的%s操作，暂停计时重置为 %.0f 秒",
+                        "切屏" if trigger == "window_switch" else "键盘", self.pause_seconds)
         was_latched = self.latched
         if now - self.intervention_started_at >= self.latch_seconds:
             self.latched = True
@@ -354,6 +359,16 @@ class UserInterventionMonitor:
         if current_foreground:
             self._last_foreground = current_foreground
 
+    def _log_countdown(self, now: float) -> None:
+        """Print the remaining quiet seconds once per second while paused."""
+        if self.latched or self.intervention_started_at is None or self.pause_until <= now:
+            self._last_countdown = None
+            return
+        seconds = int(math.ceil(self.pause_until - now))
+        if seconds != getattr(self, "_last_countdown", None):
+            self._last_countdown = seconds
+            logger.info("[USER] 暂停中，等待 %d 秒静默后自动继续", seconds)
+
     def poll(self, controller, now: float | None = None) -> bool:
         now = time.monotonic() if now is None else float(now)
         self.resumed_from_web = False
@@ -373,6 +388,12 @@ class UserInterventionMonitor:
         if current_foreground:
             self._last_foreground = current_foreground
         if (
+            previous_foreground and current_foreground
+            and not self._is_game_foreground(previous_foreground)
+            and self._is_game_foreground(current_foreground)
+        ):
+            logger.info("[SYSTEM] 用户切回游戏窗口")
+        if (
             self._is_game_foreground(previous_foreground)
             and current_foreground
             and not self._is_game_foreground(current_foreground)
@@ -389,6 +410,7 @@ class UserInterventionMonitor:
         previous_tick = self._last_seen_tick
         self._last_seen_tick = current_tick
 
+        self._log_countdown(now)
         if previous_tick is None or current_tick == previous_tick:
             if self.latched:
                 # A long interaction is a forced pause: it only ends with an
