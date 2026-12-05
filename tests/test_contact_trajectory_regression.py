@@ -43,22 +43,18 @@ def test_native_route_never_yields_for_arrival_terrain_far_or_cached_contact(cha
     assert backend.events == []
 
 
-def test_close_contact_requires_three_frames_and_only_adjusts_throttle():
+def test_close_contact_slows_to_half_but_never_stops_or_steals_helm():
     bot, backend = native_bot()
     bot._native_spawn_position = (.2, .5)
     frame = analysis(minimap_player_normalized=(.55, .5), nearest_enemy_normalized=(.7, .5), minimap_target_bearing=.2, minimap_distance_km=10)
-    for t in (40, 41):
+    for t in (40, 41, 42, 43):
         bot._execute_rules(frame, t)
         assert bot.opening_autopilot_active
-    bot._execute_rules(frame, 42)
-    assert bot.opening_autopilot_active
-    assert not bot.autopilot_retry_pending
+    # Close contact may slow the ship, never stop it and never take the helm.
     assert backend.actual_notch == 2
-    assert not any(key in {"q", "e"} for _, key in backend.events)
+    assert not any(key in {"a", "d"} for _, key in backend.events)
+    assert not bot.autopilot_retry_pending
     assert bot.stuck_recovery.reverse_until is None
-    count = len(backend.events)
-    bot._execute_rules(frame, 43)
-    assert len(backend.events) == count
 
 
 def test_contact_sampling_gap_does_not_count_as_continuous_contact():
@@ -115,13 +111,13 @@ def test_native_stall_keeps_route_and_does_not_reverse():
 
 
 @pytest.mark.parametrize("enemy,bearing", [((.4, .5), 1.), ((.5, .6), .5), ((.51, .5), 0.)])
-def test_in_range_target_does_not_hold_course_away_or_overshoot(enemy, bearing):
+def test_in_range_contact_without_water_verified_leg_never_becomes_a_bow_on_goal(enemy, bearing):
     bot, _ = native_bot()
     bot.strategy["pursue_enemies"] = True
     target, reason = bot._kinematic_target_normalized(analysis(
         nearest_enemy_normalized=enemy, minimap_distance_km=5, minimap_target_bearing=bearing))
-    assert target == enemy
-    assert reason == "敌舰"
+    assert target != enemy
+    assert reason != "敌舰"
 
 
 def test_in_range_closing_course_can_hold_steady():

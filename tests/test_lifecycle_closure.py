@@ -34,6 +34,8 @@ def drive_run(
     *,
     quick_battle=False,
     resuming=False,
+    initial_completed_rounds=0,
+    initial_round_stage="idle",
     recover,
     battle_finished="battle_timeout",
     port_return=False,
@@ -61,6 +63,8 @@ def drive_run(
         duration_minutes=99999,
         quick_battle=quick_battle,
         resuming=resuming,
+        initial_completed_rounds=initial_completed_rounds,
+        initial_round_stage=initial_round_stage,
     )
     with ExitStack() as stack:
         stack.enter_context(patch("main.configure_dpi_awareness"))
@@ -80,13 +84,13 @@ def drive_run(
         stack.enter_context(patch("main.set_automation_input_observer"))
         stack.enter_context(patch("main.ResultRewardReader", return_value=Mock()))
         stack.enter_context(patch("main.ensure_bound_game_foreground", return_value=True))
-        stack.enter_context(
+        fake_bot.startup_recognition = stack.enter_context(
             patch(
                 "main.wait_for_recognized_screen",
                 return_value=(IMAGE, ScreenState.PORT),
             )
         )
-        stack.enter_context(
+        fake_bot.preflight = stack.enter_context(
             patch(
                 "main.automatic_input_preflight",
                 return_value=SimpleNamespace(reason="ok"),
@@ -95,6 +99,7 @@ def drive_run(
         stack.enter_context(patch("main.wait_for_web_resume", side_effect=gates))
         stack.enter_context(patch("main.refresh_game_window", return_value=True))
         stack.enter_context(patch("main.recover_current_scene", side_effect=recover))
+        stack.enter_context(patch("main.dismiss_unknown_overlay", return_value=ScreenState.UNKNOWN))
         run_battle = stack.enter_context(
             patch("main.run_battle", return_value=battle_finished)
         )
@@ -125,6 +130,38 @@ def drive_run(
         stack.enter_context(patch("main.time.sleep", return_value=None))
         exit_code = run()
     return exit_code, fake_bot, run_battle, port_return_mock, claim, quick_closure_mock
+
+
+def test_resume_after_manual_return_to_port_counts_saved_settlement_once():
+    exit_code, bot, battle, port_return, _claim, _quick = drive_run(
+        resuming=True, initial_completed_rounds=2, initial_round_stage="settled",
+        max_rounds=3, use_real_stop=True,
+        recover=[ScreenState.PORT, ScreenState.PORT],
+        gates=[GATE] * 12, monotonic=[0.0] * 40,
+    )
+
+    assert exit_code == 0
+    battle.assert_not_called()
+    port_return.assert_not_called()
+    completed = [call.kwargs for call in bot.runtime_reporter.update.call_args_list
+                 if call.args[0] == "completed"]
+    assert [status["completed_rounds"] for status in completed] == [3]
+
+
+def test_resume_after_continue_click_does_not_count_the_previous_result_again():
+    halted = ResumeGateResult(allowed=False, resumed=False)
+    with patch("main.collect_rewards_before_navigation") as collect:
+        _code, bot, battle, port_return, _claim, _quick = drive_run(
+            resuming=True, initial_completed_rounds=2, initial_round_stage="entering",
+            recover=[ScreenState.RESULTS, ScreenState.RESULTS],
+            port_return=True, gates=[GATE, GATE, GATE, halted], monotonic=[0.0] * 40,
+        )
+
+    collect.assert_not_called()
+    battle.assert_not_called()
+    port_return.assert_called_once()
+    assert {call.kwargs["completed_rounds"] for call in bot.runtime_reporter.update.call_args_list
+            if "completed_rounds" in call.kwargs} == {2}
 
 
 def test_repeated_battle_timeout_without_port_return_terminates_task():
@@ -173,6 +210,40 @@ def test_continue_classifies_live_battle_and_uses_same_match_control():
     bot.reset.assert_called_once_with(preserve_movement=True)
     assert run_battle.call_args.kwargs["resume_existing"] is True
     assert port_return.call_count == 1
+
+
+def test_continue_in_loading_skips_fresh_start_navigation():
+    halted = ResumeGateResult(allowed=False, resumed=False)
+    with patch("main.wait_for_battle", return_value=True) as wait:
+        exit_code, bot, battle, port_return, _claim, _quick = drive_run(
+            resuming=True, initial_round_stage="entering",
+            recover=[ScreenState.LOADING, ScreenState.LOADING],
+            battle_finished="battle_timeout", port_return=True,
+            gates=[GATE, GATE, GATE, halted], monotonic=[0.0] * 20,
+        )
+    assert exit_code == 0
+    bot.startup_recognition.assert_not_called()
+    assert bot.preflight.call_args.args[3] == ScreenState.LOADING
+    assert bot.preflight.call_args.kwargs["observe_only"] is True
+    wait.assert_called_once()
+    battle.assert_called_once()
+    port_return.assert_called_once()
+
+
+def test_startup_pause_resume_retries_unknown_until_current_battle_is_known():
+    resumed = ResumeGateResult(allowed=True, resumed=True)
+    halted = ResumeGateResult(allowed=False, resumed=False)
+    exit_code, bot, battle, _port_return, _claim, _quick = drive_run(
+        recover=[ScreenState.UNKNOWN, ScreenState.BATTLE, ScreenState.BATTLE],
+        battle_finished="battle_timeout", port_return=True,
+        gates=[GATE, resumed, GATE, GATE, halted], monotonic=[0.0] * 20,
+    )
+    assert exit_code == 0
+    bot.startup_recognition.assert_called_once()
+    bot.preflight.assert_called_once()
+    assert bot.preflight.call_args.args[3] == ScreenState.BATTLE
+    assert bot.preflight.call_args.kwargs["observe_only"] is True
+    assert battle.call_args.kwargs["resume_existing"] is True
 
 
 def test_quick_battle_closure_failing_three_times_terminates_task():
@@ -272,3 +343,18 @@ def test_daily_reward_three_failures_force_close_and_keep_plan_running():
     assert claim.call_count == 3
     assert port_return.call_count == 3
     assert bot.gamepad.escape.call_count == 1
+
+
+def test_claimed_daily_reward_reobserves_page_without_generic_port_escape():
+    exit_code, bot, _battle, port_return, claim, _quick = drive_run(
+        recover=[ScreenState.DAILY_REWARD, ScreenState.PORT, ScreenState.PORT],
+        claim_reward=True,
+        gates=[GATE, GATE, GATE, GATE, None],
+        monotonic=[0.0] * 40,
+    )
+
+    assert exit_code == 0
+    claim.assert_called_once()
+    port_return.assert_not_called()
+    bot.gamepad.escape.assert_not_called()
+    assert bot._login_daily_reward_seen is True

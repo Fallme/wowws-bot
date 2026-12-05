@@ -52,6 +52,7 @@ def test_port_veto_is_overridden_only_by_independent_hud_proof(monkeypatch):
     assert vision.classify_screen(image) == ScreenState.PORT
     assert not vision._has_battle_hud(image)
     assert vision._has_battle_hud_layout(image)
+    monkeypatch.setattr(vision, "has_measured_battle_hud", lambda *_: False)
     # Keep this regression deterministic: exercise actual geometry, control
     # flow and separate OCR values without initializing an inference provider.
     monkeypatch.setattr(vision, "read_battle_clock_seconds", lambda *_: 883)
@@ -70,6 +71,55 @@ def test_port_recovery_requires_both_numeric_anchors(monkeypatch, clock, health)
     monkeypatch.setattr(vision, "read_battle_clock_seconds", lambda *_: clock)
     monkeypatch.setattr(vision, "read_health_fraction", lambda *_: health)
     assert not vision.has_numeric_battle_hud(image, object())
+
+
+def test_cold_recovery_conflicting_port_without_readable_player_arrow(monkeypatch):
+    image = cv2.imread("tests/fixtures/battle_port_color_conflict.png")
+    vision = Vision()
+    monkeypatch.setattr(vision, "grab", lambda *args, **kwargs: image)
+    monkeypatch.setattr(vision, "find_player_pose_on_minimap", lambda *_: None)
+    monkeypatch.setattr(vision, "has_measured_battle_hud", lambda *_: False)
+    monkeypatch.setattr(vision, "read_battle_clock_seconds", lambda *_: 883)
+    monkeypatch.setattr(vision, "read_health_fraction", lambda *_: 0.98)
+    monkeypatch.setattr(main, "port_battle_action_point", lambda *_: None)
+    monkeypatch.setattr(main, "is_battle_survey_page", lambda *args, **kwargs: False)
+    monkeypatch.setattr(main.time, "sleep", lambda *_: None)
+    bot = SimpleNamespace(hwnd=1, vision=vision,
+        distance_reader=SimpleNamespace(backend=SimpleNamespace(recognize=lambda _: [])))
+    assert main.recover_current_scene(bot, attempts=2, stable_frames=2) == ScreenState.BATTLE
+
+
+@pytest.mark.parametrize("size", [(1920, 1080), (2560, 1440), (3840, 2160)])
+def test_measured_hud_resolves_port_colour_conflict_without_numeric_ocr(size):
+    image = cv2.imread("tests/fixtures/battle_low_contrast_1440.png")
+    frame = cv2.resize(image, size, interpolation=cv2.INTER_AREA if size[0] < 2560 else cv2.INTER_LINEAR)
+    vision = Vision()
+    assert vision.classify_screen(frame) == ScreenState.PORT
+    bot = SimpleNamespace(vision=vision,
+        distance_reader=SimpleNamespace(backend=SimpleNamespace(recognize=lambda _: [])))
+    assert main.classify_battle_continuity_screen(bot, frame) == ScreenState.BATTLE
+
+
+def test_confirmed_port_action_vetoes_numeric_hud_conflict(monkeypatch):
+    image = cv2.imread("tests/fixtures/battle_port_color_conflict.png")
+    vision = Vision()
+    monkeypatch.setattr(vision, "read_battle_clock_seconds", lambda *_: 883)
+    monkeypatch.setattr(vision, "read_health_fraction", lambda *_: 0.98)
+    monkeypatch.setattr(main, "port_battle_action_point", lambda *_: (100, 100))
+    bot = SimpleNamespace(vision=vision,
+        distance_reader=SimpleNamespace(backend=SimpleNamespace(recognize=lambda _: [])))
+    assert main.classify_battle_continuity_screen(bot, image) == ScreenState.PORT
+
+
+def test_4k_port_with_lost_carousel_votes_uses_join_label(monkeypatch):
+    image = cv2.imread("tests/fixtures/port_ship_selected.png")
+    frame = cv2.resize(image, (3840, 2160))
+    vision = Vision()
+    assert vision.classify_screen(frame) == ScreenState.BATTLE
+    monkeypatch.setattr(main, "port_battle_action_point", lambda *_: (1920, 35))
+    bot = SimpleNamespace(vision=vision,
+        distance_reader=SimpleNamespace(backend=SimpleNamespace(recognize=lambda _: [])))
+    assert main.classify_battle_continuity_screen(bot, frame) == ScreenState.PORT
 
 
 def unconfirmed_battle_bot():

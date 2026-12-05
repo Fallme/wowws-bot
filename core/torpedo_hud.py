@@ -69,6 +69,19 @@ def _weapon_template():
     return gray, image[:, :, 3]
 
 
+@lru_cache(maxsize=48)
+def _scaled_weapon_template(scale):
+    """Only cache immutable artwork, never evidence from a game frame."""
+    source, alpha = _weapon_template()
+    size = (round(source.shape[1] * scale), round(source.shape[0] * scale))
+    if min(size) < 18:
+        return None
+    sample = cv2.resize(source, size, interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
+    mask = cv2.resize(alpha, size, interpolation=cv2.INTER_NEAREST)
+    edges = cv2.Canny(sample, 35, 100)
+    return (sample, mask, edges) if np.count_nonzero(edges[mask > 0]) >= 12 else None
+
+
 @dataclass(frozen=True)
 class _SlotEvidence:
     weapon: bool | None
@@ -120,22 +133,20 @@ def _weapon_slot_evidence(image, backend):
         return _SlotEvidence(None, False)
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     edge = cv2.Canny(gray, 35, 100)
-    source, alpha = template
     measured = layout.scale("consumables")
     scales = sorted(set(round(measured * factor, 3) for factor in (.72, .82, .90, 1, 1.10, 1.22, 1.38)))
     if layout.source("consumables") != "anchor":
         scales = sorted(set(scales + [.4, .55, .7, .85, 1, 1.25, 1.5, 1.8, 2.2]))
     matches = []
     for scale in scales:
-        tw, th = round(source.shape[1] * scale), round(source.shape[0] * scale)
-        if min(tw, th) < 18 or tw >= gray.shape[1] or th + 8 >= gray.shape[0]:
+        scaled = _scaled_weapon_template(scale)
+        if scaled is None:
             continue
-        sample = cv2.resize(source, (tw, th), interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
-        mask = cv2.resize(alpha, (tw, th), interpolation=cv2.INTER_NEAREST)
+        sample, mask, sample_edges = scaled
+        th, tw = sample.shape
         # Alpha excludes the selected green sector and its border, allowing
         # the same weapon identity to be read before and after selection.
-        sample_edges = cv2.Canny(sample, 35, 100)
-        if np.count_nonzero(sample_edges[mask > 0]) < 12:
+        if tw >= gray.shape[1] or th + 8 >= gray.shape[0]:
             continue
         scores = cv2.matchTemplate(edge, sample_edges, cv2.TM_CCORR_NORMED, mask=mask)
         scores[~np.isfinite(scores)] = 0

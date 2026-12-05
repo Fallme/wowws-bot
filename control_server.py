@@ -202,6 +202,13 @@ def ensure_elevated_control_server() -> bool:
     return not request_elevated_control_server()
 
 
+def run_flag(payload, key):
+    value = payload.get(key, False)
+    if not isinstance(value, bool):
+        raise ValueError(f"{key} 必须是 JSON 布尔值")
+    return value
+
+
 def validate_custom_ship(payload, *, allow_empty_name=False):
     name = str(payload.get("custom_ship_name", "")).strip()
     if (
@@ -851,9 +858,20 @@ class RunnerManager:
         self.lock = threading.Lock()
 
     def _reconcile(self):
-        if self.process is None or self.process.poll() is None:
+        if self.process is not None and self.process.poll() is None:
             return
         runtime_state = self._read_runtime_state()
+        if self.process is None:
+            # The panel may have restarted after the worker wrote its final
+            # state, before the panel got a chance to close the database row.
+            run_id = runtime_state.get("run_id")
+            final_state = runtime_state.get("state")
+            if run_id and final_state in {"completed", "stopped", "failed"}:
+                row = self.store.get_run(run_id)
+                if row is not None and row.get("status") == "running":
+                    self._save_runtime_progress(run_id, runtime_state)
+                    self.store.finish_run(run_id, final_state, error=runtime_state.get("error"))
+            return
         if runtime_state.get("run_id") != self.run_id:
             runtime_state = {}
         final_state = str(runtime_state.get("state") or "")
@@ -865,11 +883,7 @@ class RunnerManager:
             else "failed"
         )
         if self.run_id:
-            self.store.update_run_progress(
-                self.run_id,
-                runtime_state.get("completed_rounds", 0),
-                runtime_state.get("elapsed_seconds", 0),
-            )
+            self._save_runtime_progress(self.run_id, runtime_state)
             error = runtime_state.get("error", "")
             if status == "failed" and not error:
                 error = f"运行进程异常退出（退出码 {self.process.returncode}），详见归档日志"
@@ -886,12 +900,36 @@ class RunnerManager:
         self.process = None
         self.log_stream = None
 
+    def _save_runtime_progress(self, run_id, state):
+        """Replay confirmed results even when the browser never polled."""
+        if state.get("run_id") != run_id:
+            return
+        completed = int(state.get("completed_rounds") or 0)
+        for reward_state in [*state.get("reward_history", []), state]:
+            status = reward_state.get("rewards_status")
+            if reward_state.get("run_id") != run_id or status not in {"recognized", "unrecognized"}:
+                continue
+            rewards = reward_state.get("last_rewards") or {}
+            round_no = int(reward_state.get("rewards_round") or 0)
+            if not isinstance(rewards, dict) or round_no <= 0:
+                continue
+            if status == "recognized":
+                self.store.upsert_auto_rewards(run_id, round_no, rewards)
+            self.store.upsert_battle_result(
+                run_id, round_no, reward_state.get("last_outcome", "unknown"),
+                rewards, rewards_recognized=status == "recognized",
+            )
+            # Older workers wrote the result just before increasing the count.
+            completed = max(completed, round_no)
+        self.store.update_run_progress(run_id, completed, state.get("elapsed_seconds", 0))
+
     @staticmethod
     def _read_runtime_state():
         if not STATE_PATH.exists():
             return {}
         try:
-            return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+            snapshot = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+            return snapshot if isinstance(snapshot, dict) else {}
         except (OSError, json.JSONDecodeError):
             return {}
 
@@ -919,6 +957,9 @@ class RunnerManager:
             if self.process is not None:
                 raise RuntimeError("已有任务正在运行")
             resume_run_id = str(payload.get("resume_run_id") or "").strip()
+            resume_snapshot = self._read_runtime_state() if resume_run_id else {}
+            if resume_run_id and self.store.get_run(resume_run_id) is not None:
+                self._save_runtime_progress(resume_run_id, resume_snapshot)
             pending_run = self.store.get_resume_candidate()
             resume_row = None
             if resume_run_id:
@@ -968,16 +1009,15 @@ class RunnerManager:
             mode = str(payload.get("mode", "asymmetric"))
             limit_type = str(payload.get("limit_type", "continuous"))
             limit_value = float(payload.get("limit_value", 0))
-            quick_battle = bool(payload.get("quick_battle", False))
+            quick_battle = run_flag(payload, "quick_battle")
+            shutdown_when_done = run_flag(payload, "shutdown_when_done")
             ocr_device = str(payload.get("ocr_device", "nvidia"))
             if ocr_device not in {"cpu", "nvidia"}:
                 raise ValueError("OCR 设备必须是 cpu 或 nvidia")
             launcher_client = normalize_launch_client(
                 payload.get("launcher_client", last_launch_client())
             )
-            close_game_when_done = bool(
-                payload.get("close_game_when_done", False)
-            )
+            close_game_when_done = run_flag(payload, "close_game_when_done")
             ships = load_ships()
             custom_ship_name = ""
             custom_secondary_range = 0.0
@@ -1016,7 +1056,7 @@ class RunnerManager:
                 "ocr_device": ocr_device,
                 "launcher_client": launcher_client,
                 "close_game_when_done": close_game_when_done,
-                "shutdown_when_done": bool(payload.get("shutdown_when_done", False)),
+                "shutdown_when_done": shutdown_when_done,
             }
             if ship == CUSTOM_SHIP_KEY:
                 resume_config.update({
@@ -1024,7 +1064,10 @@ class RunnerManager:
                     "custom_secondary_range": custom_secondary_range,
                 })
             DATA_DIR.mkdir(parents=True, exist_ok=True)
-            for path in (STATE_PATH, STOP_PATH, PAUSE_PATH, RESUME_PATH):
+            paths = (STOP_PATH, PAUSE_PATH, RESUME_PATH)
+            if not resume_row:
+                paths += (STATE_PATH,)
+            for path in paths:
                 if path.exists():
                     path.unlink()
             env = os.environ.copy()
@@ -1044,11 +1087,17 @@ class RunnerManager:
                     "WOWS_INITIAL_COMPLETED_ROUNDS": str(int(resume_row["completed_rounds"])) if resume_row else "0",
                     "WOWS_INITIAL_ELAPSED_SECONDS": str(float(resume_row["duration_seconds"])) if resume_row else "0",
                     "WOWS_RESUME_EXISTING": "1" if resume_row else "0",
+                    "WOWS_INITIAL_ROUND_STAGE": (
+                        str(resume_snapshot.get("round_stage", "idle"))
+                        if resume_row and resume_snapshot.get("run_id") == run_id
+                        and int(resume_snapshot.get("completed_rounds") or 0) == resume_row["completed_rounds"]
+                        else "idle"
+                    ),
                     "WOWS_LAUNCHER_CLIENT": launcher_client,
                     "WOWS_CLOSE_GAME_WHEN_DONE": (
                         "1" if close_game_when_done else "0"
                     ),
-                    "WOWS_SHUTDOWN_WHEN_DONE": "1" if payload.get("shutdown_when_done", False) else "0",
+                    "WOWS_SHUTDOWN_WHEN_DONE": "1" if shutdown_when_done else "0",
                     "PYTHONUNBUFFERED": "1",
                     "PYTHONUTF8": "1",
                 }
@@ -1062,9 +1111,17 @@ class RunnerManager:
             self.log_stream = LOG_PATH.open("w", encoding="utf-8")
             creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             creation_flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            # The Store-based venv python.exe re-launches the real interpreter
+            # in a second process, and that child can allocate a console
+            # window. pythonw never allocates one, and stdout is already
+            # redirected to the log, so print() keeps working.
+            interpreter = Path(sys.executable)
+            windowless = interpreter.with_name("pythonw.exe")
+            if windowless.is_file():
+                interpreter = windowless
             try:
                 self.process = subprocess.Popen(
-                    [sys.executable, str(BASE_DIR / "tools" / "run_with_ocr.py")],
+                    [str(interpreter), str(BASE_DIR / "tools" / "run_with_ocr.py")],
                     cwd=BASE_DIR,
                     env=env,
                     stdout=self.log_stream,
@@ -1139,10 +1196,34 @@ class RunnerManager:
             running = self.process is not None
             process_id = self.process.pid if self.process else None
             run_id = self.run_id
+            state = self._read_runtime_state()
+            if running and state.get("run_id") != run_id:
+                state = {}
+            if (running and state.get("started_at")
+                    and state.get("state") not in {"completed", "stopped", "failed"}):
+                state["elapsed_seconds"] = max(
+                    float(state.get("elapsed_seconds") or 0.0),
+                    time.time() - float(state["started_at"]),
+                )
+            if state.get("run_id"):
+                self._save_runtime_progress(state["run_id"], state)
+            if running and run_id:
+                row = self.store.get_run(run_id)
+                if row and int(state.get("completed_rounds") or 0) < row["completed_rounds"]:
+                    state["completed_rounds"] = row["completed_rounds"]
+                    state["current_round"] = max(int(state.get("current_round") or 0),
+                                                 row["completed_rounds"] + 1)
             resume_candidate = None if running else self.store.get_resume_candidate()
-        state = self._read_runtime_state()
         if not state:
-            state = {"state": "idle", "message": "等待启动"}
+            # The child writes its first runtime state only after the OCR
+            # preflight finishes. Until then the UI must show a moving
+            # "preparing" state instead of falling back to an idle label
+            # that looks like the run never started.
+            state = (
+                {"state": "starting",
+                 "message": "准备中：正在初始化 OCR 与画面捕获，请稍候"}
+                if running else {"state": "idle", "message": "等待启动"}
+            )
         defaults = {
             "completed_rounds": 0,
             "current_round": 0,
@@ -1185,42 +1266,6 @@ class RunnerManager:
             state["manual_intervention_latched"] = True
             state["movement_mode"] = "manual_pause"
             state["movement_reason"] = "网页手动暂停；保持当前船速和舵位，不再下发新指令"
-        # Replay the complete per-run ledger: polling can skip an entire
-        # settlement while the browser is closed or background-throttled.
-        for reward_state in [*state.get("reward_history", []), state]:
-            if reward_state.get("rewards_status") not in {"recognized", "unrecognized"}:
-                continue
-            rewards = reward_state.get("last_rewards") or {}
-            reward_round = int(reward_state.get("rewards_round") or 0)
-            reward_run_id = str(reward_state.get("run_id") or run_id or "")
-            if isinstance(rewards, dict) and reward_run_id and reward_round > 0:
-                recognized = reward_state.get("rewards_status") == "recognized"
-                if recognized:
-                    self.store.upsert_auto_rewards(
-                        reward_run_id,
-                        reward_round,
-                        rewards,
-                    )
-                self.store.upsert_battle_result(
-                    reward_run_id,
-                    reward_round,
-                    reward_state.get("last_outcome", "unknown"),
-                    rewards,
-                    rewards_recognized=recognized,
-                )
-        elapsed_seconds = float(state.get("elapsed_seconds") or 0.0)
-        if running and state.get("started_at"):
-            elapsed_seconds = max(
-                elapsed_seconds,
-                time.time() - float(state["started_at"]),
-            )
-            state["elapsed_seconds"] = elapsed_seconds
-        if run_id and running:
-            self.store.update_run_progress(
-                run_id,
-                state.get("completed_rounds", 0),
-                elapsed_seconds,
-            )
         if not running and state.get("state") in {
             "starting",
             "launching_game",
@@ -1285,15 +1330,16 @@ class RunnerManager:
         if resume_candidate is not None:
             # A fresh panel process may not have the old worker's state file.
             # The database is the durable source for the interrupted plan.
+            same_run = state.get("run_id") == resume_candidate["id"]
             state["run_id"] = resume_candidate["id"]
             state["state"] = resume_candidate["status"]
             state["completed_rounds"] = max(
-                int(state.get("completed_rounds") or 0),
+                int(state.get("completed_rounds") or 0) if same_run else 0,
                 int(resume_candidate["completed_rounds"]),
             )
             state["current_round"] = state["completed_rounds"] + 1
             state["elapsed_seconds"] = max(
-                float(state.get("elapsed_seconds") or 0),
+                float(state.get("elapsed_seconds") or 0) if same_run else 0,
                 float(resume_candidate["duration_seconds"]),
             )
             state["max_rounds"] = (

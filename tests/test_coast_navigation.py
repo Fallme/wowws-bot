@@ -1,0 +1,86 @@
+"""Offline tests: a symmetric coastline is a brake signal, not clear water."""
+import math
+import random
+
+import cv2
+import numpy as np
+
+from core.tactical_geometry import TacticalMapGeometry
+from strategy.opening_waypoint import safe_leg, stern_has_water, water_target
+from core.vision import PlayerPose
+from strategy.secondary_movement import SecondaryMovementController, SecondaryMovementInput
+from tests.test_contact_trajectory_regression import native_bot, analysis
+
+
+def test_backoff_and_first_leg_cannot_cut_the_intervening_island():
+    im = np.full((256,256,3), (100,85,25), np.uint8)
+    mask = np.zeros((256,256),np.uint8)
+    cv2.rectangle(mask,(85,90),(112,158),1,-1)
+    cv2.circle(mask,(179,128),7,1,-1)
+    im[mask != 0] = (10,105,85)
+    grid = TacticalMapGeometry((256,256),((0,0),(255,0),(255,255),(0,255)),256)
+    player, cap = (.12,.5),(.7,.5)
+    goal = water_target(im,grid,mask,player,cap,rng=random.Random(12))
+    assert .5 < goal[0] < cap[0] and goal[1] == cap[1]
+    leg = safe_leg(im,grid,mask,player,goal)
+    assert leg and leg != goal and leg[0] > player[0]
+    for t in np.linspace(0,1,101):
+        x,y = [round(255*(a+(b-a)*t)) for a,b in zip(player,leg)]
+        assert not mask[y,x]
+    shorter = water_target(im,grid,mask,player,goal,tried=[goal],rng=random.Random(9))
+    assert math.dist(player,shorter) < math.dist(player,goal)-.012
+    assert water_target(im*0,grid,None,player,cap) is None
+
+
+def test_brake_at_speed_then_back_only_when_stern_clear_and_abort_on_pose_loss():
+    bot, backend = native_bot()
+    frame = analysis(coast_checked=True, bow_near_shore=True, stern_water=True,
+                     island_avoidance_rudder=0., speed_knots=9.3)
+    bot._execute_rules(frame, 40.)
+    assert backend.actual_notch == 0 and not bot.opening_autopilot_active
+    assert backend.notch_history[1] < backend.notch_history[0]
+    count = len(backend.events)
+    bot._execute_rules(frame, 41.)
+    assert len(backend.events) == count
+    frame.speed_knots = .7
+    frame.stern_water = False
+    bot._execute_rules(frame, 43.)
+    assert len(backend.events) == count
+    frame.stern_water = True
+    bot._execute_rules(frame, 44.)
+    assert backend.actual_notch == -1
+    frame.player_pose_cached = True
+    bot._execute_rules(frame,45.)
+    assert backend.actual_notch == 0 and bot.stuck_recovery.reverse_until is None
+
+
+def test_stern_needs_water_at_every_cross_section():
+    im = np.full((256,256,3),(100,85,25),np.uint8)
+    coast = [{"points":[(.55,.45),(.65,.45),(.65,.55),(.55,.55)]}]
+    pose = PlayerPose((128,128),(1.,0.))
+    assert stern_has_water(im,pose,coast)
+    im[:,116:121] = 0
+    assert not stern_has_water(im,pose,coast)
+
+
+def test_confirmed_cap_slows_to_half_without_stopping():
+    bot,backend = native_bot()
+    bot._battle_capture_zone_layout = [dict(position=(.5,.5),radius=.08)]
+    frame = analysis(minimap_player_normalized=(.5,.5))
+    for t in (40.,41.,42.,43.):
+        bot._execute_rules(frame,t)
+        assert bot.opening_autopilot_active
+    # Reaching the cap slows to half; the native route keeps the helm and the
+    # ship never stops.
+    assert backend.actual_notch == 2
+    assert not any(key in {"a", "d"} for _, key in backend.events)
+    assert bot.opening_autopilot_active
+
+
+def test_real_cap_takes_priority_over_enemy_even_in_opening():
+    policy = SecondaryMovementController(pursue_enemies=True)
+    frame = SecondaryMovementInput(elapsed=1.,health=1.,visible_target=True,
+        minimap_distance_km=5.,minimap_target_bearing=.6,capture_point_bearing=-.3,
+        confirmed_cap=True,inside_capture_point=True)
+    command = policy.plan(frame)
+    assert command.throttle == .25 and command.rudder <= 0

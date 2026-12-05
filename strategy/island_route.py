@@ -93,18 +93,6 @@ class IslandRoutePlanner:
         mask[:, [0, -1]] = 1
         start, goal = [tuple(np.clip(np.rint(p * (n - 1)), 0, n - 1).astype(int)) for p in coords]
         original_goal = goal
-        if mask[goal[1], goal[0]]:
-            # A cap's centre can be on land; stop at nearby navigable water,
-            # never move an arbitrary unreachable target to the other map side.
-            ys, xs = np.where(mask == 0)
-            if not len(xs):
-                return None
-            distances = (xs - goal[0]) ** 2 + (ys - goal[1]) ** 2
-            index = int(np.argmin(distances))
-            snap_limit = max(radius + 2, int(round(n * float(goal_snap_ratio))))
-            if distances[index] > snap_limit**2:
-                return None
-            goal = (int(xs[index]), int(ys[index]))
         key = mask.tobytes()
         # Only the safety margin around a waterborne starting position may be
         # relaxed. Actual land remains impassable, including next to the ship.
@@ -120,6 +108,17 @@ class IslandRoutePlanner:
         mask[:, [0, -1]] = 1
         if mask[start[1], start[0]]:
             return None
+        if mask[goal[1], goal[0]]:
+            # The nearest blue pixel may be an isolated lagoon. Snap only
+            # into the ship's connected component, without cutting corners.
+            _, components = cv2.connectedComponents(1-mask, connectivity=4)
+            ys, xs = np.where(components == components[start[1], start[0]])
+            distances = (xs-goal[0])**2 + (ys-goal[1])**2
+            index = int(np.argmin(distances))
+            snap_limit = max(radius+2, int(round(n*float(goal_snap_ratio))))
+            if distances[index] > snap_limit**2:
+                return None
+            goal = (int(xs[index]), int(ys[index]))
         if self.goal is not None and math.dist(goal, self.goal) <= 2 and key == self.key:
             while len(self.path) > 1 and math.dist(start, self.path[0]) <= 2:
                 self.path.pop(0)

@@ -115,8 +115,11 @@ def test_web_continue_drains_old_keys_but_detects_new_activity(tmp_path):
     keys[0] = True
     request.write_text("resume")
     assert not monitor.poll(None, now=10)
+    assert monitor.resume_scene_pending
     tick[0] += 10
     assert not monitor.poll(None, now=11)
+    assert monitor.resume_scene_pending
+    assert monitor.command_generation_paused(now=11)
     keys[0] = True
     tick[0] += 10
     assert monitor.poll(None, now=12)

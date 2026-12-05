@@ -191,6 +191,47 @@ def test_reporter_seeds_resumed_progress_and_active_duration(tmp_path):
     assert state["elapsed_seconds"] >= 5400
 
 
+def test_unpolled_exit_restores_pending_settlement_and_prior_completed_rounds(tmp_path, monkeypatch):
+    store, manager, process, launched = isolated_manager(tmp_path, monkeypatch)
+    try:
+        run_id = manager.start({
+            "ship": "pommern", "mode": "cooperative",
+            "limit_type": "rounds", "limit_value": 10,
+        })["run_id"]
+        reporter = RuntimeReporter(RunLimits(run_id=run_id, state_file=control_server.STATE_PATH),
+                                   ship="pommern", mode="cooperative")
+        # The previous worker's settlement ledger may be one write ahead of
+        # its counter, and the browser might be closed when the process exits.
+        reporter.update("collecting_rewards", "结算", completed_rounds=2,
+                        rewards_round=3, rewards_status="unrecognized")
+        process.poll.return_value = 1
+        manager._reconcile()
+        assert store.get_run(run_id)["completed_rounds"] == 3
+        assert len(store.dashboard()["history"]) == 1
+
+        process.poll.return_value = None
+        assert manager.resume_finished(run_id)["resumed"]
+        assert launched.call_args.kwargs["env"]["WOWS_INITIAL_COMPLETED_ROUNDS"] == "3"
+        resumed = RuntimeReporter(RunLimits(run_id=run_id, state_file=control_server.STATE_PATH,
+                                            initial_completed_rounds=3, resuming=True),
+                                  ship="pommern", mode="cooperative")
+        resumed.update("collecting_rewards", "结算", rewards_status="reading", rewards_round=4)
+        resumed.checkpoint_round("settled")
+        process.poll.return_value = 1
+        manager._reconcile()
+
+        process.poll.return_value = None
+        assert manager.resume_finished(run_id)["resumed"]
+        env = launched.call_args.kwargs["env"]
+        assert env["WOWS_INITIAL_COMPLETED_ROUNDS"] == "3"
+        assert env["WOWS_INITIAL_ROUND_STAGE"] == "settled"
+        assert control_server.STATE_PATH.exists()
+    finally:
+        if manager.log_stream and not manager.log_stream.closed:
+            manager.log_stream.close()
+        store.close()
+
+
 def test_legacy_explicitly_stopped_run_is_not_primary_resume_candidate(tmp_path):
     database = tmp_path / "legacy.db"
     with sqlite3.connect(database) as connection:

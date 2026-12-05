@@ -38,11 +38,12 @@ class YawMotion:
 
 
 class HelmModel:
-    def __init__(self, shift_seconds=15.0):
+    def __init__(self, shift_seconds=15.0, *, held_rudder=False):
         self.shift_seconds = max(1.0, float(shift_seconds))
         self.actual = 0.0
         self.order = 0.0
         self.updated_at = None
+        self.held_rudder = held_rudder
 
     def advance(self, now):
         if self.updated_at is not None:
@@ -55,8 +56,8 @@ class HelmModel:
 
     def command(self, value, now):
         self.advance(now)
-        # Match KeyboardController's actual five Q/E notches.
-        magnitude = 0.0 if abs(value) < 0.10 else (0.5 if abs(value) < 0.68 else 1.0)
+        # A held keys requests full rudder; the physical rudder still slews.
+        magnitude = 0.0 if abs(value) < 0.10 else (1.0 if self.held_rudder or abs(value) >= 0.68 else 0.5)
         self.order = math.copysign(magnitude, value)
 
 
@@ -66,31 +67,40 @@ class MapMotion:
     def __init__(self):
         self.anchor = None
         self.speed = None
+        self.course = None
         self.observed_at = None
 
-    def observe(self, position, now, map_span_km):
+    def observe(self, position, now, map_span_km, *, pixel_span=400):
         if self.anchor is None:
             self.anchor = (position, now)
             return
         old_position, old_time = self.anchor
         dt = now - old_time
         if dt > 12 or dt <= 0:
+            self.course = None
             self.anchor = (position, now)
             self.speed = None
             self.observed_at = None
             return
         if dt < 3:
             return
-        speed = math.dist(position, old_position) * map_span_km / dt
+        distance = math.dist(position, old_position)
+        speed = distance * map_span_km / dt
         self.anchor = (position, now)
         if not 0 <= speed <= 0.20:
+            self.course = None
             self.speed = None
             self.observed_at = None
             return
         self.speed = speed if self.speed is None else self.speed * 0.5 + speed * 0.5
+        self.course = (tuple((v-u)/distance for v, u in zip(position, old_position))
+                       if distance * pixel_span >= 3 else None)
         self.observed_at = now
 
     def fresh_speed(self, now):
         if self.observed_at is None or not 0 <= now - self.observed_at <= 5:
             return None
         return self.speed
+
+    def fresh_course(self, now):
+        return self.course if self.fresh_speed(now) is not None else None

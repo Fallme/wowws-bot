@@ -107,7 +107,7 @@ def test_confirmed_native_route_survives_the_startup_grace_and_stall_timeout():
     assert bot.opening_autopilot_active
 
 
-def test_persistent_confirmed_native_stall_hands_off_to_generic_steering():
+def test_persistent_confirmed_native_stall_reverses_then_resets_the_waypoint():
     bot, controls = make_bot()
     bot.enable_opening_autopilot("test")
     bot._native_autopilot_confirmed = True
@@ -115,11 +115,30 @@ def test_persistent_confirmed_native_stall_hands_off_to_generic_steering():
                               speed_knots=0, player_position=(400, 400),
                               minimap_player_normalized=(.4, .4))
 
-    for t in range(90):
+    for t in range(120):
         bot._execute_rules(analysis, float(t))
         if not bot.opening_autopilot_active:
             break
 
-    assert not bot.opening_autopilot_active
-    assert controls.takeovers >= 1
+    # A stuck native route backs clear first; A/D receives the helm only
+    # after the reverse, never before it.
+    assert controls.reversals >= 1
+    # No W pulse may follow the reverse: it would drive into the same coast.
+    assert controls.takeovers == 0
+    assert bot.autopilot_retry_pending
     assert bot.native_autopilot_abandoned
+
+
+def test_stall_reverse_keeps_native_route_active_until_it_finishes():
+    bot, controls = make_bot()
+    bot.enable_opening_autopilot("test")
+    bot._native_autopilot_confirmed = True
+    analysis = BattleAnalysis(image=None, width=1000, height=1000,
+                              speed_knots=0, player_position=(400, 400),
+                              minimap_player_normalized=(.4, .4))
+    for t in range(63):
+        bot._execute_rules(analysis, float(t))
+    assert controls.reversals >= 1
+    assert bot.opening_autopilot_active
+    assert not bot.autopilot_retry_pending
+    assert bot._last_movement_mode == "autopilot_reverse"

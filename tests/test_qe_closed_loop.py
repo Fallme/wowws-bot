@@ -76,27 +76,30 @@ def test_lost_pose_reduces_speed_and_centers_helm():
     assert bot.helm_model.order == 0
 
 
-def test_partial_rudder_send_retries_only_remaining_notches():
+def test_failed_rudder_reversal_does_not_keep_the_old_key_held():
     class Backend:
         def __init__(self):
             self.calls = 0
-            self.accepted = 0
+            self.events = []
 
-        def tap(self, key):
+        def key_down(self, key):
             self.calls += 1
             if self.calls == 2:
                 raise RuntimeError("input failed")
-            assert key == "e"
-            self.accepted += 1
+            self.events.append(("down", key))
+
+        def key_up(self, key):
+            self.events.append(("up", key))
 
     backend = Backend()
     control = KeyboardController(backend)
+    control._set_rudder(-1)
     with pytest.raises(RuntimeError):
         control._set_rudder(1)
-    assert control._rudder_notch == 1
+    assert control.steering_state()[0] == 0
     control._set_rudder(1)
-    assert backend.accepted == 2
-    assert control._rudder_notch == 2
+    control.release_steering()
+    assert backend.events == [("down", "a"), ("up", "a"), ("down", "d"), ("up", "d")]
 
 
 def test_out_of_order_timestamp_cannot_advance_helm_twice():

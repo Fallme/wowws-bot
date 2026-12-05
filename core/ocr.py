@@ -131,7 +131,7 @@ class RapidOcrBackend:
         return providers
 
     def _params(self, model_root: Path, *, use_cuda: bool) -> dict:
-        return {
+        params = {
             "Global.log_level": "error",
             "Global.use_cls": False,
             "EngineConfig.onnxruntime.use_cuda": use_cuda,
@@ -143,6 +143,12 @@ class RapidOcrBackend:
             "Rec.model_path": str(model_root / "ch_PP-OCRv4_rec_infer.onnx"),
             "Rec.rec_keys_path": str(model_root / "ppocr_keys_v1.txt"),
         }
+        if not use_cuda:
+            # Multiple small HUD regions plus OpenCV compete with the game.
+            # Giving each ORT session a machine-sized pool slows recognition.
+            params["EngineConfig.onnxruntime.intra_op_num_threads"] = min(4, max(1, (os.cpu_count() or 2) // 2))
+            params["EngineConfig.onnxruntime.inter_op_num_threads"] = 1
+        return params
 
     @staticmethod
     def _cuda_dll_directories() -> list[Path]:

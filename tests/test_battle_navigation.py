@@ -1031,7 +1031,7 @@ def test_native_autopilot_does_not_handoff_for_six_seconds_low_speed_alone():
     assert not bot.autopilot_retry_pending
     assert bot.opening_autopilot_active
     assert not bot.native_autopilot_abandoned
-    assert "等待确认接敌" in bot.last_movement_reason
+    assert "禁止A/D" in bot.last_movement_reason
 
     # The game's green label can linger after native control is abandoned.
     # It must not re-lock Q/E on the next frame.
@@ -1073,7 +1073,7 @@ def test_native_autopilot_does_not_handoff_for_feedback_error_while_moving():
 
     assert not bot.autopilot_retry_pending
     assert bot.opening_autopilot_active
-    assert "等待确认接敌" in bot.last_movement_reason
+    assert "禁止A/D" in bot.last_movement_reason
 
 
 def test_battle_feedback_accepts_slow_battleship_minimap_progress():
@@ -1213,7 +1213,7 @@ def test_confirmed_native_autopilot_keeps_ownership_without_fresh_displacement_p
     assert not bot.autopilot_retry_pending
     assert bot.opening_autopilot_active
     assert not bot.native_autopilot_abandoned
-    assert "等待确认接敌" in bot.last_movement_reason
+    assert "禁止A/D" in bot.last_movement_reason
 
 
 def test_confirmed_native_autopilot_ignores_missing_hud_while_ship_is_moving():
@@ -1273,7 +1273,7 @@ def test_confirmed_native_autopilot_ignores_low_speed_and_stuck_feedback():
     assert bot.opening_autopilot_active
     assert not bot.autopilot_retry_pending
     assert gamepad.movements == []
-    assert "禁止Q/E" in bot.last_movement_reason
+    assert "禁止A/D" in bot.last_movement_reason
 
 
 def test_native_autopilot_rejects_single_frame_false_arrival():

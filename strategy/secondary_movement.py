@@ -11,6 +11,18 @@ excluded because aircraft and friendly labels can be mistaken for the target.
 from dataclasses import dataclass, replace
 from enum import Enum
 import math
+from strategy.secondary_course import SecondaryLeg
+
+
+def fallback_contact_allowed(bearing, center_bearing, center_distance_km, *, crossed_center=False):
+    """Allow contacts ahead that also make inward progress outside mid-map."""
+    if bearing is None or not math.isfinite(bearing) or abs(bearing) > 0.46:
+        return False
+    if crossed_center or (center_distance_km is not None and center_distance_km <= 5.0):
+        return True
+    if center_bearing is None or not math.isfinite(center_bearing):
+        return False
+    return math.cos(math.pi * (bearing - center_bearing)) >= 0.25
 
 
 class MovementMode(str, Enum):
@@ -42,6 +54,8 @@ class SecondaryMovementInput:
     capture_point_bearing: float | None = None
     capture_point_distance_km: float | None = None
     inside_capture_point: bool = False
+    confirmed_cap: bool = False
+    secondary_course: SecondaryLeg | None = None
     route_phase: str = "unplanned"
     route_arrived: bool = False
     enemy_count: int = 0
@@ -54,6 +68,9 @@ class SecondaryMovementInput:
     kinematic_collision_time_seconds: float | None = None
     kinematic_clearance_km: float | None = None
     kinematic_target: str = ""
+    generic_fallback: bool = False
+    crossed_center: bool = False
+    yaw_rate: float | None = None
 
 
 @dataclass(frozen=True)
@@ -134,7 +151,7 @@ class SecondaryMovementController:
         )
         # When the objective lies behind the current course, atan2 can jump
         # between +pi and -pi on adjacent minimap frames.  Keep one turn side
-        # until the target is clearly ahead so Q/E cannot alternate into a
+        # until the target is clearly ahead so steering cannot alternate into a
         # broad rear-half circle.
         self._objective_recovery_direction = 0
         self._contact_slowdown = False
@@ -207,6 +224,15 @@ class SecondaryMovementController:
         inside_capture: bool,
     ) -> float:
         objective = self._objective_bearing(state)
+        if state.generic_fallback:
+            # The forecast owns both alignment and coasting with A/D. Without
+            # one, keep the centre as a wide goal instead of orbiting a point.
+            if state.kinematic_rudder is not None:
+                return self._clamp(state.kinematic_rudder)
+            if inside_capture or (not state.crossed_center and state.map_center_distance_km is not None
+                                  and state.map_center_distance_km <= 5.0):
+                self._objective_recovery_direction = 0
+                return 0.0
         objective_is_behind = bool(
             objective is not None and abs(objective) >= 0.52
         )
@@ -252,6 +278,11 @@ class SecondaryMovementController:
             )
         )
         enemy = self._forward_enemy_bearing(state) if enemy_allowed else None
+        if state.generic_fallback and not fallback_contact_allowed(
+            enemy, state.map_center_bearing, state.map_center_distance_km,
+            crossed_center=state.crossed_center,
+        ):
+            enemy = None
         if objective is None:
             bearing = enemy or 0.0
         elif enemy is None:
@@ -269,6 +300,8 @@ class SecondaryMovementController:
                 self.enemy_steering_weight + (0.06 if inside_capture else 0.0),
             )
             bearing = objective * (1.0 - enemy_weight) + enemy * enemy_weight
+        if state.generic_fallback and state.yaw_rate is not None:
+            bearing -= state.yaw_rate * 5.0 / math.pi
         if abs(bearing) < 0.05:
             return 0.0
         # Normal navigation uses a broad, gradual arc. Hard rudder is reserved
@@ -279,6 +312,10 @@ class SecondaryMovementController:
 
     @staticmethod
     def _objective_text(state: SecondaryMovementInput) -> str:
+        if state.generic_fallback and state.crossed_center:
+            return "中央另一侧的可通航水域"
+        if state.generic_fallback and state.map_center_distance_km is not None:
+            return f"地图中心约{state.map_center_distance_km:.1f}km"
         if state.capture_point_distance_km is not None:
             return f"中央占领点约{state.capture_point_distance_km:.1f}km"
         if state.map_center_distance_km is not None:
@@ -286,6 +323,8 @@ class SecondaryMovementController:
         return "当前航向"
 
     def _route_reason_prefix(self, state: SecondaryMovementInput) -> str:
+        if state.generic_fallback:
+            return "穿过中央继续向前推进" if state.crossed_center else "按小地图航向驶向中央"
         objective = self._objective_bearing(state)
         if (
             not state.inside_capture_point
@@ -347,12 +386,17 @@ class SecondaryMovementController:
             distance is not None and math.isfinite(distance) and distance > 0
             and state.minimap_target_bearing is not None
         )
+        if state.generic_fallback:
+            reliable_contact = reliable_contact and fallback_contact_allowed(
+                state.minimap_target_bearing, state.map_center_bearing, state.map_center_distance_km,
+                crossed_center=state.crossed_center,
+            )
         # One kilometre of hysteresis prevents telegraph chatter around 10 km.
         self._contact_slowdown = bool(reliable_contact and distance <= (
             11.0 if self._contact_slowdown else 10.0
         ))
         command = self._plan(state)
-        if self._contact_slowdown and command.mode not in {
+        if self._contact_slowdown and not state.secondary_course and not state.confirmed_cap and command.mode not in {
             MovementMode.AVOID_ISLAND, MovementMode.EVADE, MovementMode.SEPARATE,
             MovementMode.DISENGAGE,
         }:
@@ -407,11 +451,30 @@ class SecondaryMovementController:
             )
 
         distance, distance_source = self._effective_distance(state)
-        if state.elapsed < self.straight_opening_seconds:
+        if state.secondary_course:
+            leg = state.secondary_course
+            bearing = leg.bearing - (state.yaw_rate or 0.)*4./math.pi
+            rudder = (state.kinematic_rudder if state.kinematic_rudder is not None else
+                      self._clamp(bearing*1.8, .65) if abs(bearing) > .025 else 0.)
+            return MovementCommand(MovementMode.APPROACH if leg.phase == "斜向接近" else MovementMode.BRAWL,
+                                   leg.throttle, rudder, f"{leg.phase}；目标舷角 {leg.angle_deg:.0f}°")
+        if state.confirmed_cap:
+            inside = state.inside_capture_point
+            rudder = (state.kinematic_rudder if state.kinematic_rudder is not None else
+                      self._route_rudder(state, pursue_enemy=False, inside_capture=inside))
+            return MovementCommand(MovementMode.CAPTURE if inside else MovementMode.ROUTE_TRANSIT,
+                                   .25 if inside else 1., rudder,
+                                   "占领圈内保持一挡前进" if inside else "沿可通航航段驶向占领点")
+        if state.elapsed < self.straight_opening_seconds and not state.generic_fallback:
             return MovementCommand(MovementMode.ROUTE_PLANNING, 1.0, 0.0,
                                    "开局直航建立真实航迹，避山始终优先")
-        if self.pursue_enemies and state.minimap_target_bearing is not None:
+        if (self.pursue_enemies and state.minimap_target_bearing is not None
+                and (not state.generic_fallback or fallback_contact_allowed(
+                    state.minimap_target_bearing, state.map_center_bearing,
+                    state.map_center_distance_km, crossed_center=state.crossed_center))):
             bearing = state.minimap_target_bearing
+            if state.generic_fallback and state.yaw_rate is not None:
+                bearing -= state.yaw_rate * 5.0 / math.pi
             if abs(bearing) > 0.75:
                 if not self._objective_recovery_direction:
                     self._objective_recovery_direction = 1 if bearing > 0 else -1

@@ -58,22 +58,25 @@ def test_emergency_evasion_retains_speed_priority():
     assert command.throttle < .5
 
 
-def test_native_close_contact_slows_in_own_half_and_does_not_reassert_full_speed():
+def test_native_close_contact_slows_to_half_without_stopping():
     bot, backend = native_bot()
     frame = analysis(minimap_player_normalized=(.2, .5),
                      nearest_enemy_normalized=(.4, .5), minimap_target_bearing=.2,
                      minimap_distance_km=10, minimap_enemy_count=1)
-    for t in (40, 41):
+    for t in (40, 41, 42):
         bot._execute_rules(frame, t)
         assert bot.opening_autopilot_active
-    bot._execute_rules(frame, 42)
-    assert bot.opening_autopilot_active
+    # Close contact slows to half; the route keeps the helm and the ship is
+    # never brought to STOP.
     assert backend.actual_notch == 2
+    assert any(key == "s" for kind, key in backend.events if kind == "tap")
+    assert not any(key in {"a", "d"} for _, key in backend.events)
     count = len(backend.events)
     for t in range(43, 48):
         frame.player_position = (500 + t, 500)
         bot._execute_rules(frame, t)
-        assert backend.actual_notch == 2
+        assert bot.opening_autopilot_active
+    assert backend.actual_notch == 2
     assert ("tap", "w") not in backend.events[count:]
     assert not any(key in {"q", "e"} for _, key in backend.events)
 
@@ -106,7 +109,7 @@ def test_armed_reverse_prevents_forward_planning_even_when_pose_is_missing(monke
     monkeypatch.setattr(bot.movement, "plan", lambda _: pytest.fail("planned during reverse"))
     for t in (100, 101, 110):
         bot._execute_rules(analysis(**changes), t)
-        assert backend.actual_notch == -4
+        assert backend.actual_notch == -1
     assert ("tap", "w") not in backend.events
 
 
@@ -138,7 +141,7 @@ def test_reverse_stops_before_replanning_and_waits_for_live_pose():
     assert backend.actual_notch > 0
 
 
-def test_navigation_blocked_releases_suspect_island_layer_after_timeout():
+def test_navigation_blocked_resamples_without_discarding_islands_or_driving_through():
     bot, _ = native_bot()
     bot.opening_autopilot_active = False
     bot.native_autopilot_abandoned = True
@@ -154,13 +157,13 @@ def test_navigation_blocked_releases_suspect_island_layer_after_timeout():
     assert not bot.generic_center_route_active
 
     bot._execute_rules(blocked, 111.0)
-    assert bot._battle_map_islands == []
-    assert bot.generic_center_route_active
-    assert bot._navigation_blocked_since is None
+    assert bot._battle_map_islands == ["bad layer"]
+    assert not bot.generic_center_route_active
+    assert bot._navigation_blocked_since == 111.
     assert bot._navigation_blocked_released
     bot._last_movement_mode = "planner"
     bot._execute_rules(blocked, 112.0)
-    assert bot._last_movement_mode != "navigation_blocked"
+    assert bot._last_movement_mode == "navigation_blocked"
 
 
 def test_user_pause_prevents_even_reverse_input():
@@ -185,7 +188,7 @@ def test_failed_stop_retries_replan_without_replaying_forward_route(monkeypatch)
     monkeypatch.setattr(bot.gamepad, "set_movement", fail)
     with pytest.raises(RuntimeError, match="focus unavailable"):
         bot._execute_rules(analysis(), 112)
-    assert backend.actual_notch == -4
+    assert backend.actual_notch == -1
     assert bot.stuck_recovery.reverse_until is not None
     monkeypatch.setattr(bot.gamepad, "set_movement", send)
     monkeypatch.setattr(bot.movement, "plan", lambda _: pytest.fail("planned before stopping"))
@@ -194,13 +197,14 @@ def test_failed_stop_retries_replan_without_replaying_forward_route(monkeypatch)
     assert bot._last_movement_mode == "recovery:replan"
 
 
-@pytest.mark.parametrize("rudder", [-2, -1, 0, 1, 2])
-def test_native_reverse_neutralizes_unknown_real_rudder_without_forward(rudder):
-    backend = TelegraphBackend(actual_notch=4, actual_rudder=rudder)
+@pytest.mark.parametrize("rudder", [-1, 0, 1])
+def test_native_reverse_releases_held_rudder_without_forward(rudder):
+    backend = TelegraphBackend(actual_notch=4)
     controller = KeyboardController(backend)
+    controller._set_rudder(rudder)
     controller.reverse_escape()
     assert backend.actual_rudder == 0
-    assert backend.actual_notch == -4
+    assert backend.actual_notch == -1
     assert ("tap", "w") not in backend.events
     count = len(backend.events)
     controller.reverse_escape()

@@ -65,6 +65,10 @@ SHIP_TIER_PREFIXES = frozenset(
     {"i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"}
     | {str(tier) for tier in range(1, 11)}
 )
+# The upper-right detail panel renders "<tier>级 <name> <class>" as one line.
+# When OCR merges those glyphs into the name token, only these decoration
+# characters may surround an otherwise exact custom-ship name.
+SHIP_NAME_DECORATION = frozenset("级战列舰巡洋驱逐航空母潜艇")
 
 # The mode emblem is the most stable visual element across Chinese UI text
 # updates.  OpenCV hue: purple sits around 130-165; co-op is a dark teal/gray
@@ -226,14 +230,14 @@ def find_battle_button(hwnd=None, image=None):
     )
 
 
-def click_battle(hwnd=None, image=None, backend=None):
+def click_battle(hwnd=None, image=None, backend=None, *, require_text=False, should_abort=None):
     image = image if image is not None else _capture(hwnd)
     position = (
         port_battle_action_point(image, backend)
         if backend is not None
-        else find_battle_button(hwnd, image)
+        else None
     )
-    if position is None:
+    if position is None and not require_text:
         # The header text can be hidden for one or two frames while the port
         # artwork/card animation settles. The caller has already positively
         # classified PORT; use the guarded coloured button geometry rather
@@ -243,6 +247,8 @@ def click_battle(hwnd=None, image=None, backend=None):
             logger.info("加入战斗文字暂不可读，使用已确认颜色按钮坐标: local=%s", position)
     if position is None:
         logger.warning("未识别到“加入战斗”文字按钮")
+        return False
+    if _operation_paused(should_abort):
         return False
     logger.info("定位“加入战斗”: local=%s", position)
     clicked = _click_local(hwnd, position)
@@ -685,7 +691,7 @@ def _find_mode_card_from_ocr(image, requested_mode, backend):
     return None
 
 
-def select_mode_from_screen(hwnd, requested_mode, image=None, backend=None):
+def select_mode_from_screen(hwnd, requested_mode, image=None, backend=None, *, should_abort=None):
     """Select one of the two supported PvE cards on the opened menu."""
     image = image if image is not None else _capture(hwnd)
     if not in_battle_type_selector(image, backend=backend):
@@ -704,6 +710,8 @@ def select_mode_from_screen(hwnd, requested_mode, image=None, backend=None):
             if point is None:
                 logger.warning("未在战斗类型页识别到非对称作战紫色徽标")
                 return False
+    if _operation_paused(should_abort):
+        return False
     logger.info("按截图定位战斗模式 %s: local=%s", requested_mode, point)
     return _click_local(hwnd, point)
 
@@ -761,6 +769,8 @@ def ensure_requested_mode(
             if backend is not None and mode_point is None:
                 logger.warning("港口页 OCR 未定位到当前战斗模式入口")
                 return False
+            if _operation_paused(should_abort):
+                return False
             clicked = (
                 _click_local(hwnd, mode_point)
                 if mode_point is not None
@@ -781,6 +791,7 @@ def ensure_requested_mode(
             requested_mode,
             image=image,
             backend=backend,
+            should_abort=should_abort,
         ):
             time.sleep(0.5)
             continue
@@ -802,12 +813,8 @@ def ensure_requested_mode(
             if selected == requested_mode:
                 logger.info("模式选择完成并通过港口复核: %s", requested_mode)
                 return True
-            logger.warning(
-                "返回港口但模式不匹配: 识别=%s 目标=%s",
-                selected,
-                requested_mode,
-            )
-            break
+            logger.debug("返回港口后模式尚未匹配，等待稳定: 识别=%s 目标=%s",
+                         selected, requested_mode)
     logger.error("连续3次未能选择并确认战斗模式: %s", requested_mode)
     return False
 
@@ -872,9 +879,29 @@ def _custom_ship_ocr_names(full_name):
     """
     wanted = _normalize_ship_name(full_name)
     names = {wanted} if wanted else set()
-    if wanted in {"齐藤", "齐滕"}:
-        names.update({"齐藤", "齐滕"})
+    if wanted in _ZIETEN_OCR_NAMES:
+        names.update(_ZIETEN_OCR_NAMES)
     return names
+
+
+_ZIETEN_OCR_NAMES = frozenset(
+    {"齐藤", "齐滕", "齐腾", "齐籐", "齐騰", "齊藤", "齊滕", "齊騰"}
+)
+
+
+def _name_with_decoration(combined, wanted):
+    """True when ``combined`` is ``wanted`` plus tier/class OCR decoration."""
+    if len(combined) <= len(wanted) or wanted not in combined:
+        return False
+    if len(combined) > len(wanted) + 6:
+        return False
+    rest = combined.replace(wanted, "", 1)
+    return all(
+        character in SHIP_NAME_DECORATION
+        or character in SHIP_TIER_PREFIXES
+        or character.isdigit()
+        for character in rest
+    )
 
 
 def _token_geometry(token):
@@ -1583,7 +1610,11 @@ def _ocr_name_matches(
                     for prefix in SHIP_TIER_PREFIXES
                     for wanted in wanted_names
                 )
-                if exact_match or tiered_match:
+                decorated_match = allow_tier_prefix and any(
+                    _name_with_decoration(combined, wanted)
+                    for wanted in wanted_names
+                )
+                if exact_match or tiered_match or decorated_match:
                     x1 = min(member["box"][0] for member in group)
                     y1 = min(member["box"][1] for member in group)
                     x2 = max(member["box"][2] for member in group)
@@ -1728,7 +1759,19 @@ def is_custom_ship_selected(image, full_name, backend=None, minimum_confidence=0
             max(match[1] for match in matches),
         )
         return True
-    logger.info("自定义舰船详情复核未通过: %s", full_name)
+    try:
+        tokens = list(backend.recognize(detail) or ())
+    except Exception:
+        tokens = []
+    logger.info(
+        "自定义舰船详情复核未通过: %s | OCR=%s",
+        full_name,
+        ", ".join(
+            f"{token.text}({float(token.confidence):.2f})"
+            for token in tokens[:8]
+        )
+        or "无文本",
+    )
     return False
 
 
@@ -2071,6 +2114,9 @@ def detect_selected_ship(
                     ):
                         ocr_matches.append((confidence, ship_key, text))
         if ocr_matches:
+            if len({match[1] for match in ocr_matches}) > 1:
+                logger.warning("右上角 OCR 同时读到不同舰名，等待新画面")
+                return None, 0.0, "ocr_ambiguous"
             confidence, ship_key, raw_text = max(ocr_matches)
             logger.info(
                 "右上角舰船卡片识别: ship=%s source=ocr confidence=%.3f text=%s",
@@ -2089,6 +2135,7 @@ def detect_selected_ship(
                 raw_tokens,
                 minimum_confidence=low_confidence,
             )
+            low_matches = []
             for candidate in low_candidates:
                 text = candidate["text"]
                 confidence = float(candidate["confidence"])
@@ -2101,13 +2148,17 @@ def detect_selected_ship(
                         for prefix in SHIP_TIER_PREFIXES
                         for alias in normalized_aliases
                     ):
-                        logger.info(
-                            "右上角舰船卡片识别: ship=%s source=ocr_low_confidence confidence=%.3f text=%s",
-                            low_ship_key,
-                            confidence,
-                            text,
-                        )
-                        return low_ship_key, confidence, "ocr_low_confidence"
+                        low_matches.append((confidence, low_ship_key, text))
+            if len({match[1] for match in low_matches}) > 1:
+                logger.warning("右上角低置信度 OCR 同时读到不同舰名，等待新画面")
+                return None, 0.0, "ocr_ambiguous"
+            if low_matches:
+                confidence, ship_key, text = max(low_matches)
+                logger.info(
+                    "右上角舰船卡片识别: ship=%s source=ocr_low_confidence confidence=%.3f text=%s",
+                    ship_key, confidence, text,
+                )
+                return ship_key, confidence, "ocr_low_confidence"
 
     scores = selected_ship_scores(image)
     if not scores:
@@ -2198,6 +2249,8 @@ def _verify_builtin_ship_after_click(
                     continue
             except Exception:
                 logger.debug("点击切船后港口状态复核失败", exc_info=True)
+                consecutive = 0
+                continue
         selected, confidence, source = detect_selected_ship(
             image,
             backend,
@@ -2696,11 +2749,29 @@ def enter_battle(
     *,
     vision=None,
     configure_port=True,
+    requested_mode=None,
+    ship_key=None,
+    custom_name=None,
     backend=None,
     should_abort=None,
 ):
-    """Click ``加入战斗`` once, then verify or conservatively await transition."""
+    """Configure mode then ship when needed; recheck both on the Join frame.
+
+    Passing expectations with configure_port=False makes configuration checks
+    read-only. Calls with neither expectation retain the diagnostic entry API.
+    """
     vision = vision or Vision()
+    verify_config = configure_port or requested_mode is not None or ship_key is not None
+    if verify_config:
+        requested_mode = (requested_mode or os.environ.get("WOWS_MODE", "asymmetric")).strip().lower()
+        ship_key = (ship_key or os.environ.get("WOWS_SHIP", "pommern")).strip().lower()
+        custom_name = (custom_name or os.environ.get("WOWS_CUSTOM_SHIP_NAME", "")).strip()
+        if (requested_mode not in SUPPORTED_MODES
+                or (ship_key not in SUPPORTED_SHIPS and ship_key != CUSTOM_SHIP_KEY)
+                or (ship_key == CUSTOM_SHIP_KEY and not custom_name)):
+            logger.warning("入队配置不完整或不受支持: mode=%s ship=%s", requested_mode, ship_key)
+            return False
+        backend = backend if backend is not None else RapidOcrBackend()
     if _operation_paused(should_abort):
         return False
     image = _capture(hwnd)
@@ -2710,10 +2781,20 @@ def enter_battle(
         return False
 
     if configure_port:
+        if not ensure_requested_mode(
+            hwnd,
+            requested_mode,
+            vision,
+            backend=backend,
+            should_abort=should_abort,
+        ):
+            logger.warning("未能安全确认目标战斗模式；不操作下方舰船栏")
+            return False
         if not select_requested_ship(
             hwnd,
-            os.environ.get("WOWS_SHIP", "pommern"),
+            ship_key,
             vision,
+            custom_name=custom_name,
             ocr_backend=backend,
             should_abort=should_abort,
             require_port_action=True,
@@ -2721,20 +2802,30 @@ def enter_battle(
             logger.warning("未能安全选择目标舰船")
             return False
 
-        if not ensure_requested_mode(
-            hwnd,
-            os.environ.get("WOWS_MODE", "asymmetric"),
-            vision,
-            backend=backend,
-            should_abort=should_abort,
-        ):
-            logger.warning("未能安全选择目标战斗模式")
-            return False
-
     if _operation_paused(should_abort):
         return False
     image = _capture(hwnd)
-    if not click_battle(hwnd, image, backend=backend):
+    state = vision.classify_screen(image)
+    if state != ScreenState.PORT or (verify_config and in_battle_type_selector(image, backend=backend)):
+        logger.warning("入队前新截图已不是可操作港口，不点击“加入战斗”: %s", state.value)
+        return False
+    if verify_config:
+        current_mode = detect_port_mode(image, backend=backend)
+        if current_mode != requested_mode:
+            logger.warning("入队前模式未确认: 当前=%s 目标=%s；禁止入队",
+                           current_mode, requested_mode)
+            return False
+        if ship_key == CUSTOM_SHIP_KEY:
+            ship_matches = is_custom_ship_selected(image, custom_name, backend)
+        else:
+            ship_matches = is_requested_ship_selected(image, ship_key, backend=backend,
+                                                       minimum_margin=0.08)
+        if not ship_matches:
+            logger.warning("入队前右上角舰名未确认: 目标=%s；禁止入队",
+                           custom_name if ship_key == CUSTOM_SHIP_KEY else ship_key)
+            return False
+    if not click_battle(hwnd, image, backend=backend, require_text=verify_config,
+                        should_abort=should_abort):
         return False
     return _observe_battle_entry(
         hwnd,

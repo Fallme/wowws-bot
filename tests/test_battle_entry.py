@@ -2,6 +2,7 @@ from unittest.mock import patch
 
 import cv2
 import numpy as np
+import pytest
 
 import port_navigator
 from core.ocr import OcrToken
@@ -170,6 +171,78 @@ def test_enter_battle_does_not_observe_or_retry_when_click_was_not_dispatched():
 
     assert click.call_count == 1
     assert capture.call_count == 2
+
+
+@pytest.mark.parametrize("scene,selector,mode,ship,button,queued", [
+    (ScreenState.PORT, False, "cooperative", True, (800, 20), True),
+    (ScreenState.PORT, False, "asymmetric", True, (800, 20), False),
+    (ScreenState.PORT, False, "cooperative", False, (800, 20), False),
+    (ScreenState.PORT, False, "cooperative", True, None, False),
+    (ScreenState.PORT, True, "cooperative", True, (800, 20), False),
+    (ScreenState.BATTLE, False, "cooperative", True, (800, 20), False),
+])
+def test_locked_port_requires_mode_ship_and_join_label_on_the_final_frame(
+    scene, selector, mode, ship, button, queued,
+):
+    before = _port_frame()
+    final = before.copy()  # Still has the colour button even if the join label is missing.
+    vision = EntryVision({id(before): ScreenState.PORT, id(final): scene})
+    backend = object()
+    with (
+        patch("port_navigator._capture", side_effect=[before, final]),
+        patch("port_navigator.in_battle_type_selector", return_value=selector),
+        patch("port_navigator.detect_port_mode", return_value=mode) as read_mode,
+        patch("port_navigator.is_requested_ship_selected", return_value=ship) as read_ship,
+        patch("port_navigator.port_battle_action_point", return_value=button) as locate,
+        patch("port_navigator._click_local", return_value=True) as click,
+        patch("port_navigator._observe_battle_entry", return_value=True) as observe,
+    ):
+        assert enter_battle(1, vision=vision, configure_port=False,
+                            requested_mode="cooperative", ship_key="napoli", backend=backend) is queued
+    if scene == ScreenState.PORT and not selector:
+        assert read_mode.call_args.args[0] is final
+        if mode == "cooperative":
+            assert read_ship.call_args.args[0] is final
+            if ship:
+                assert locate.call_args.args[0] is final
+    assert click.call_count == observe.call_count == int(queued)
+
+
+def test_standalone_entry_stops_before_carousel_when_mode_cannot_be_confirmed():
+    frame = _port_frame()
+    vision = EntryVision({id(frame): ScreenState.PORT})
+    with (
+        patch("port_navigator._capture", return_value=frame),
+        patch("port_navigator.ensure_requested_mode", return_value=False) as mode,
+        patch("port_navigator.select_requested_ship") as ship,
+        patch("port_navigator._click_local") as click,
+    ):
+        assert not enter_battle(1, vision=vision, requested_mode="cooperative",
+                                ship_key="napoli", backend=object())
+    mode.assert_called_once()
+    ship.assert_not_called()
+    click.assert_not_called()
+
+
+def test_mode_change_waits_for_confirmation_without_clicking_the_card_again():
+    initial = _port_frame()
+    selector = initial.copy()
+    settling = initial.copy()
+    confirmed = initial.copy()
+    vision = EntryVision({id(initial): ScreenState.PORT, id(settling): ScreenState.PORT,
+                          id(confirmed): ScreenState.PORT})
+    with (
+        patch("port_navigator._capture", side_effect=[initial, selector, settling, confirmed]),
+        patch("port_navigator.in_battle_type_selector", side_effect=lambda image, **_: image is selector),
+        patch("port_navigator.detect_port_mode", side_effect=["asymmetric", None, "cooperative"]),
+        patch("port_navigator.port_mode_selector_action_point", return_value=(900, 20)),
+        patch("port_navigator._click_local", return_value=True) as click,
+        patch("port_navigator.select_mode_from_screen", return_value=True) as select,
+        patch("port_navigator.time.sleep"),
+    ):
+        assert port_navigator.ensure_requested_mode(1, "cooperative", vision, backend=object())
+    click.assert_called_once_with(1, (900, 20))
+    select.assert_called_once()
 
 
 def test_local_click_uses_window_message_only_after_physical_click_fails():

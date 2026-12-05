@@ -731,6 +731,23 @@ def park_port_cursor(hwnd):
     return moved
 
 
+def center_game_cursor(hwnd):
+    """Park the cursor over the middle of the client area.
+
+    A cursor resting on a map edge keeps a tooltip or zoom control hovering
+    over the tactical map and can hide the grid this code needs to measure.
+    """
+    if _interaction_paused() or not ensure_game_window_foreground(hwnd):
+        return False
+    rect = get_client_rect(hwnd)
+    moved = _set_physical_cursor_pos(ctypes.windll.user32,
+        rect["left"] + rect["width"] // 2,
+        rect["top"] + rect["height"] // 2)
+    if moved:
+        _acknowledge_automation_input()
+    return moved
+
+
 def click_center(hwnd):
     rect = get_client_rect(hwnd)
     return physical_click(

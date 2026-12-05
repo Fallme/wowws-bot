@@ -156,11 +156,14 @@ class UserInterventionMonitor:
         self.latched = False
         self.web_paused = False
         self.resumed_from_web = False
+        self.resume_scene_pending = False
         # A long interaction outside the game requires an explicit Continue,
         # but returning to the game is itself a positive focus signal.  Keep a
         # separate marker so only that safe return path can clear the latch.
         self._latched_while_away = False
         self._last_foreground: int | None = None
+        self._resume_foreground: int | None = None
+        self._resume_foreground_until = 0.0
         self._automation_keyboard_quiet_until = 0.0
         self.last_trigger = ""
 
@@ -183,9 +186,26 @@ class UserInterventionMonitor:
         self.web_paused = False
         self.resumed_from_web = False
         self._latched_while_away = False
+        self._resume_foreground = None
+        self._resume_foreground_until = 0.0
         self.last_trigger = ""
 
-    def _consume_web_resume(self) -> bool:
+    def _is_resume_surface(self, hwnd: int, now: float | None = None) -> bool:
+        """The window that requested Continue is not a player takeover.
+
+        Clicking 继续 in the control panel leaves the browser in front.  The
+        bot raises the game, and any glance back at the panel used to look
+        like a fresh switch away and re-paused immediately.  Ignore that one
+        window for a short window after an explicit web resume.
+        """
+        current = time.monotonic() if now is None else float(now)
+        return bool(
+            self._resume_foreground
+            and int(hwnd or 0) == self._resume_foreground
+            and current <= self._resume_foreground_until
+        )
+
+    def _consume_web_resume(self, now: float) -> bool:
         if self.resume_path is None or not self.resume_path.exists():
             return False
         try:
@@ -200,12 +220,17 @@ class UserInterventionMonitor:
         self.latched = False
         self.web_paused = False
         self.resumed_from_web = True
+        # A capture or input guard can consume the file before the lifecycle
+        # sees the pause. Keep the request until the resume gate acknowledges it.
+        self.resume_scene_pending = True
         self._latched_while_away = False
         self.last_trigger = "web_resume"
         # The Continue button is normally clicked from the browser.  Seed the
         # foreground baseline there so that this intentional Web action does
         # not immediately look like a fresh switch away from the game.
         self._last_foreground = self._foreground_reader()
+        self._resume_foreground = self._last_foreground
+        self._resume_foreground_until = now + 30.0
         return True
 
     def _note_user_intervention(self, now: float, *, trigger: str) -> None:
@@ -295,7 +320,7 @@ class UserInterventionMonitor:
             self.latched = True
             self.web_paused = True
             return True
-        if self._consume_web_resume():
+        if self._consume_web_resume(now):
             return False
         # Losing foreground after the game was active is itself a user
         # takeover signal.  This closes the focus-stealing race even when the
@@ -310,6 +335,7 @@ class UserInterventionMonitor:
             self._is_game_foreground(previous_foreground)
             and current_foreground
             and not self._is_game_foreground(current_foreground)
+            and not self._is_resume_surface(current_foreground, now)
         ):
             logger.info(
                 "[USER] 检测到切屏: 游戏窗口=%s，当前前台=%s；至少静默 %.0f 秒前不切回游戏",
@@ -391,6 +417,8 @@ class UserInterventionMonitor:
 
     def command_generation_paused(self, now: float | None = None) -> bool:
         """Inspect pause state without consuming resume files or input events."""
+        if self.resume_scene_pending:
+            return True
         if self.resume_path is not None and self.resume_path.exists():
             return False
         if self.pause_path is not None and self.pause_path.exists():

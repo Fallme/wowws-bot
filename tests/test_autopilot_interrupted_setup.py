@@ -38,6 +38,8 @@ def setup(monkeypatch):
             raise CaptureFault("切屏期间游戏画面连续3次截取失败")
         state.captures += 1
         frame = np.zeros((1000, 1600, 3), np.uint8)
+        if state.map_open:
+            frame[95:905,395:1205] = (100,85,25)
         frame[0, 0] = (int(state.map_open), int(state.enabled), 0)
         return frame
 

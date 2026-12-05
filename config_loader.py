@@ -9,6 +9,15 @@ import yaml
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_SHIP_CONFIG = BASE_DIR / "config" / "ship.yaml"
 CUSTOM_SHIP_KEY = "custom"
+# Only pilot tuning is shared. In particular qe_speed_knots, map scale,
+# propulsion, engagement ranges and consumables belong to the selected hull.
+SHARED_HELM_KEYS = (
+    "preferred_side", "rudder_minimum_hold_seconds", "qe_rudder_shift_seconds",
+    "qe_turning_radius_km", "qe_turn_speed_retention", "qe_yaw_response_seconds",
+    "qe_prediction_horizon_seconds", "qe_safety_clearance_km", "island_warning_distance",
+    "island_emergency_distance", "island_turn_commit_seconds", "enemy_steering_weight",
+    "center_steering_gain", "straight_opening_seconds",
+)
 
 
 def _custom_ship_config(data: dict) -> dict:
@@ -42,6 +51,12 @@ def _custom_ship_config(data: dict) -> dict:
         }
     )
     ship.pop("torpedo", None)
+    # The Friedrich Carl HUD shows paired shells, not the torpedo/fan icon.
+    # Only an exact known hull may opt out; other custom ships remain HUD-driven.
+    hull_id = "".join(c for c in name.casefold() if c.isalnum())
+    if hull_id in {"弗里德里希卡尔", "friedrichcarl"}:
+        ship["slot_three_role"] = "manual_secondary"
+    ship.get("navigation", {}).pop("propulsion", None)
     ship["secondary"]["range"] = secondary_range
     strategy = ship["strategy"]
     inner = min(max(secondary_range * 0.62, 3.0), secondary_range - 0.8)
@@ -73,15 +88,21 @@ def load_ship_config(ship_key: str, path: Path | None = None) -> dict:
     if not isinstance(data, dict):
         raise ValueError(f"Ship configuration must be a mapping: {config_path}")
     if ship_key == CUSTOM_SHIP_KEY:
-        return _custom_ship_config(data)
-    if ship_key not in data:
+        ship = _custom_ship_config(data)
+    elif ship_key in data:
+        ship = data[ship_key]
+    else:
         choices = ", ".join(sorted(data))
         raise KeyError(f"Unknown ship {ship_key!r}; available ships: {choices}")
 
-    ship = data[ship_key]
     if not isinstance(ship, dict) or not ship.get("name"):
         raise ValueError(f"Invalid ship configuration for {ship_key!r}")
     secondary = ship.get("secondary")
     if not isinstance(secondary, dict) or secondary.get("range", 0) <= 0:
         raise ValueError(f"Ship {ship_key!r} requires a positive secondary range")
+    reference = data.get("pommern", {}).get("strategy", {})
+    missing = [key for key in SHARED_HELM_KEYS if key not in reference]
+    if missing:
+        raise ValueError(f"波美拉尼亚公共打舵配置不完整: {', '.join(missing)}")
+    ship.setdefault("strategy", {}).update({key: reference[key] for key in SHARED_HELM_KEYS})
     return ship

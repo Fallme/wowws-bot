@@ -1,6 +1,8 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
+
 from core.frame_guard import CaptureFault
 from core.ui import ScreenState
 from main import recover_after_battle_fault, recover_current_scene
@@ -65,6 +67,17 @@ def test_recovery_returns_unknown_for_unstable_observations():
         state = recover_current_scene(bot, attempts=3)
 
     assert state == ScreenState.UNKNOWN
+
+
+def test_recovery_does_not_combine_frames_from_different_client_sizes():
+    frames = [np.zeros((720, 1280, 3), dtype=np.uint8),
+              np.zeros((1080, 1920, 3), dtype=np.uint8)]
+    bot = make_bot(frames)
+    with (
+        patch("main.time.sleep"),
+        patch("main.classify_battle_continuity_screen", return_value=ScreenState.BATTLE),
+    ):
+        assert recover_current_scene(bot, attempts=2) == ScreenState.UNKNOWN
 
 
 def test_battle_fault_retries_unknown_until_battle_is_stable():

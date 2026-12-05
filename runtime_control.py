@@ -14,6 +14,7 @@ from typing import Any
 
 
 logger = logging.getLogger("runtime")
+ROUND_STAGES = {"idle", "entering", "active", "settled"}
 
 
 def shutdown_after_plan(limits, plan_completed):
@@ -44,6 +45,7 @@ class RunLimits:
     initial_completed_rounds: int = 0
     initial_elapsed_seconds: float = 0.0
     resuming: bool = False
+    initial_round_stage: str = "idle"
 
     @classmethod
     def from_env(cls) -> "RunLimits":
@@ -56,6 +58,7 @@ class RunLimits:
         close_game = os.environ.get(
             "WOWS_CLOSE_GAME_WHEN_DONE", ""
         ).strip().lower()
+        round_stage = os.environ.get("WOWS_INITIAL_ROUND_STAGE", "idle")
         return cls(
             max_rounds=max_rounds,
             duration_minutes=duration,
@@ -70,6 +73,7 @@ class RunLimits:
             initial_completed_rounds=max(0, int(os.environ.get("WOWS_INITIAL_COMPLETED_ROUNDS", "0"))),
             initial_elapsed_seconds=max(0.0, float(os.environ.get("WOWS_INITIAL_ELAPSED_SECONDS", "0"))),
             resuming=os.environ.get("WOWS_RESUME_EXISTING", "").strip().lower() in {"1", "true", "yes", "on"},
+            initial_round_stage=round_stage if round_stage in ROUND_STAGES else "idle",
         )
 
     @property
@@ -108,6 +112,7 @@ class RuntimeStatus:
     mode: str = "asymmetric"
     completed_rounds: int = 0
     current_round: int = 0
+    round_stage: str = "idle"
     max_rounds: int = 0
     duration_minutes: float = 0
     quick_battle: bool = False
@@ -148,6 +153,7 @@ class RuntimeStatus:
     minimap_contacts: list[dict[str, Any]] = field(default_factory=list)
     capture_zones: list[dict[str, Any]] = field(default_factory=list)
     minimap_islands: list[dict[str, Any]] = field(default_factory=list)
+    minimap_trail: list[list[float]] = field(default_factory=list)
     minimap_snapshot: str = ""
     navigation_source: str = "unknown"
     autopilot_enabled: bool = False
@@ -199,7 +205,14 @@ class RuntimeReporter:
             started_at=time.time() - limits.initial_elapsed_seconds,
             completed_rounds=limits.initial_completed_rounds,
             current_round=limits.initial_completed_rounds + 1,
+            round_stage=limits.initial_round_stage if limits.resuming else "idle",
         )
+
+    def checkpoint_round(self, stage: str):
+        """Record a round boundary before the next capture, wait or input."""
+        if stage != self.status.round_stage:
+            self.status.round_stage = stage
+            self._write()
 
     def update(self, state: str, message: str, **values: Any):
         self.status.state = state

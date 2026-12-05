@@ -377,3 +377,59 @@ def test_initial_non_game_foreground_does_not_block_startup_focus():
     monitor.reset()
 
     assert not monitor.poll(controller, now=10)
+
+
+def test_panel_used_for_continue_does_not_repause_immediately(tmp_path):
+    foreground = [7]
+    resume_path = tmp_path / "resume.request"
+    monitor = UserInterventionMonitor(
+        7,
+        pause_seconds=5,
+        resume_path=resume_path,
+        input_tick_reader=lambda: 100,
+        keyboard_activity_reader=lambda: False,
+        foreground_reader=lambda: foreground[0],
+    )
+    controller = SimpleNamespace(last_injected_tick_ms=9000)
+    monitor.reset()
+
+    # The player clicks Continue with the control panel in front.
+    foreground[0] = 42
+    resume_path.write_text("resume", encoding="utf-8")
+    assert not monitor.poll(controller, now=10)
+    assert monitor.resumed_from_web
+
+    # The bot raises the game, then the player glances back at that panel.
+    foreground[0] = 7
+    assert not monitor.poll(controller, now=11)
+    foreground[0] = 42
+    assert not monitor.poll(controller, now=12)
+    assert not monitor.latched
+
+    # Another window is still a real takeover.
+    foreground[0] = 7
+    assert not monitor.poll(controller, now=13)
+    foreground[0] = 43
+    assert monitor.poll(controller, now=14)
+
+
+def test_panel_continue_exception_expires(tmp_path):
+    foreground = [42]
+    resume_path = tmp_path / "resume.request"
+    monitor = UserInterventionMonitor(
+        7,
+        pause_seconds=5,
+        resume_path=resume_path,
+        input_tick_reader=lambda: 100,
+        keyboard_activity_reader=lambda: False,
+        foreground_reader=lambda: foreground[0],
+    )
+    controller = SimpleNamespace(last_injected_tick_ms=9000)
+    monitor.reset()
+
+    resume_path.write_text("resume", encoding="utf-8")
+    assert not monitor.poll(controller, now=10)
+    foreground[0] = 7
+    assert not monitor.poll(controller, now=11)
+    foreground[0] = 42
+    assert monitor.poll(controller, now=10 + 31)

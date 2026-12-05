@@ -6,6 +6,11 @@ import math
 from collections import deque
 
 
+# Association is not actuation permission: both endpoints must be live map
+# observations. A slow OCR cycle of 4–5 s should not invent a new contact.
+MAP_FIX_MAX_GAP = 6.0
+
+
 class ConsecutivePointFilter:
     """Return only points that persist across consecutive observations."""
 
@@ -27,6 +32,37 @@ class ConsecutivePointFilter:
         return [(round(point[0]), round(point[1])) for point in confirmed]
 
 
+class PoseReacquisition:
+    """Re-anchor only after several local, time-separated fixes beyond a stale anchor."""
+    def __init__(self):
+        self.samples = deque(maxlen=3)
+
+    def update(self, point, now, last, last_at, pixels, map_span, max_km_s):
+        jitter = max(.009, 4. / max(1, pixels))
+        elapsed = max(0., now - last_at)
+        if point is None or not all(math.isfinite(v) and 0 <= v <= 1 for v in point):
+            self.samples.clear()
+            return "missing"
+        if last is None or math.dist(point, last) <= min(.12, jitter + elapsed * max_km_s / map_span):
+            self.samples.clear()
+            return "reacquired" if last is not None and elapsed > 5 else "fresh"
+        if elapsed < 5:
+            self.samples.clear()
+            return "rejected_jump"
+        if self.samples:
+            prev, stamp = self.samples[-1]
+            dt = now - stamp
+            if dt <= 0 or dt > 2.5 or math.dist(prev, point) > jitter + dt * max_km_s / map_span:
+                self.samples.clear()
+            elif dt < .2:
+                return "rejected_jump"
+        self.samples.append((point, now))
+        if len(self.samples) == 3 and now - self.samples[0][1] >= .4:
+            self.samples.clear()
+            return "reacquired"
+        return "rejected_jump"
+
+
 class NavigationTargetLock:
     """Associate a current contact with the selected normalized target.
 
@@ -43,7 +79,7 @@ class NavigationTargetLock:
         self.misses = 0
 
     def update(self, contacts, preferred, now):
-        if self.seen_at is not None and (now < self.seen_at or now - self.seen_at > 4.0):
+        if self.seen_at is not None and (now < self.seen_at or now - self.seen_at > MAP_FIX_MAX_GAP):
             self.reset()
         if self.position is not None:
             matches = [p for p in contacts if math.dist(p, self.position) <= .025]
@@ -80,6 +116,14 @@ class ArrowHeadingFilter:
 
     def reset(self):
         self.heading = None
+        self._pending = None
+
+    @property
+    def pending(self):
+        return self._pending is not None
+
+    def miss(self):
+        # A cached/missing arrow is not independent confirmation of a flip.
         self._pending = None
 
     @staticmethod

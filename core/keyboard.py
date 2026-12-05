@@ -14,6 +14,7 @@ import ctypes.wintypes
 from collections import deque
 from dataclasses import dataclass
 import logging
+import threading
 import time
 
 
@@ -152,20 +153,34 @@ class KeyboardDispatch:
 
 
 class KeyboardController:
-    """Native W/S engine telegraph and five-notch Q/E rudder controller."""
+    """Native W/S engine telegraph and expiring A/D steering orders."""
 
     backend_name = "windows_native_keyboard"
+    held_rudder = True
     MAX_NOTCH = 4
+    FULL_ASTERN = -1  # FULL astern, STOP, 1/4, 1/2, 3/4, FULL ahead.
     MAX_RUDDER_NOTCH = 2
 
-    def __init__(self, backend=None, *, focus_guard=None):
+    def __init__(self, backend=None, *, focus_guard=None, rudder_lease_seconds=2.0):
         self.device = backend or SendInputBackend()
         # Native key injection is global in Windows.  The caller supplies a
-        # guard bound to the verified game HWND so no W/Q/E/R/T/M input can be
+        # guard bound to the verified game HWND so no W/A/D/R/T/M input can be
         # delivered to a browser or another monitor's active application.
         self._focus_guard = focus_guard
         self._throttle_notch = 0
+        # The telegraph cache is only trusted once this controller has driven
+        # it to a known state (initial saturation, full reassert, stop, or
+        # reverse).  Before that, game autopilot / manual changes may have
+        # moved the native telegraph anywhere.
+        self._throttle_known = False
         self._rudder_notch = 0
+        self._rudder_lock = threading.RLock()
+        self._rudder_key = None
+        self._rudder_changed_at = time.monotonic()
+        self._rudder_deadline = 0.0
+        self._rudder_lease_seconds = max(0.25, float(rudder_lease_seconds))
+        self._rudder_timer = None
+        self._rudder_generation = 0
         self.last_dispatch: KeyboardDispatch | None = None
         self.dispatch_count = 0
         self._automation_observer = None
@@ -231,26 +246,30 @@ class KeyboardController:
     def _set_throttle_notch(self, target: int):
         target = max(0, min(int(target), self.MAX_NOTCH))
         delta = target - self._throttle_notch
-        if delta:
-            if target == 0 and self._throttle_notch == -self.MAX_NOTCH:
-                # Finish reverse at STOP without a transient FULL-ahead command.
-                for _ in range(self.MAX_NOTCH * 2):
-                    self.device.tap("s")
-                for _ in range(self.MAX_NOTCH):
-                    self.device.tap("w")
-                self._throttle_notch = 0
-                return
-            # The native telegraph can be changed by game autopilot or manual
-            # takeover while our cache is frozen. This applies to both cached
-            # upshifts and downshifts: four W taps from an actual FULL-reverse
-            # state only reach STOP. Eight W taps first establish FULL ahead
-            # from every possible state, then bounded S taps select a
-            # non-negative target notch.
-            for _ in range(self.MAX_NOTCH * 2):
-                self.device.tap("w")
-            for _ in range(self.MAX_NOTCH - target):
-                self.device.tap("s")
+        if not delta:
+            return
+        if target == 0 and self._throttle_notch == self.FULL_ASTERN:
+            self._stop_via_astern()
+            return
+        if self._throttle_known and self._throttle_notch >= 0:
+            # Cache is trustworthy: step the telegraph by exactly the delta so
+            # a downshift no longer slams FULL ahead first (the visible
+            # "W 按满又取消" thrash).
+            key = "w" if delta > 0 else "s"
+            for _ in range(abs(delta)):
+                self.device.tap(key)
             self._throttle_notch = target
+            return
+        # The native telegraph can be changed by game autopilot or manual
+        # takeover while our cache is frozen. Saturation first establishes FULL
+        # ahead from every possible state, then bounded S taps select the
+        # non-negative target notch.
+        for _ in range(self.MAX_NOTCH * 2):
+            self.device.tap("w")
+        for _ in range(self.MAX_NOTCH - target):
+            self.device.tap("s")
+        self._throttle_notch = target
+        self._throttle_known = True
 
     def set_throttle(self, throttle: float):
         """Change engine telegraph without touching native autopilot steering."""
@@ -261,35 +280,84 @@ class KeyboardController:
     def reverse_escape(self):
         """Explicit bounded-recovery input; ordinary navigation stays forward-only."""
         self._ensure_target_focus()
-        if self._throttle_notch != -self.MAX_NOTCH:
+        if self._throttle_notch != self.FULL_ASTERN:
             self._resynchronize_rudder()
-            for _ in range(self.MAX_NOTCH * 2):
+            for _ in range(self.MAX_NOTCH - self.FULL_ASTERN):
                 self.device.tap("s")
-            self._throttle_notch = -self.MAX_NOTCH
+            self._throttle_notch = self.FULL_ASTERN
+            self._throttle_known = True
         self._record("reverse_escape", -1.0, 0.0)
 
     def _set_rudder(self, rudder: float):
         value = self._clamp(rudder)
-        if abs(value) < 0.10:
-            target = 0
-        else:
-            magnitude = 1 if abs(value) < 0.68 else self.MAX_RUDDER_NOTCH
-            target = magnitude if value > 0 else -magnitude
-        delta = target - self._rudder_notch
-        key = "e" if delta > 0 else "q"
-        for _ in range(abs(delta)):
-            self.device.tap(key)
-            # Preserve completed taps if a later input fails. A retry must
-            # send only the remaining notches, not repeat the whole reversal.
-            self._rudder_notch += 1 if delta > 0 else -1
+        key = None if abs(value) < 0.10 else ("d" if value > 0 else "a")
+        with self._rudder_lock:
+            if self._rudder_key != key:
+                self._release_steering_locked()
+                if key is not None:
+                    # Track only successfully injected keys. Never leave A
+                    # and D down together, even on an interrupted reversal.
+                    self.device.key_down(key)
+                    self._rudder_key = key
+                    self._rudder_notch = self.MAX_RUDDER_NOTCH * (1 if key == "d" else -1)
+                    self._rudder_changed_at = time.monotonic()
+            if key is not None:
+                self._rudder_deadline = time.monotonic() + self._rudder_lease_seconds
+                if self._rudder_timer is None:
+                    self._schedule_rudder_expiry(self._rudder_lease_seconds)
+
+    def _schedule_rudder_expiry(self, delay):
+        timer = threading.Timer(delay, self._expire_rudder, args=(self._rudder_generation,))
+        timer.daemon = True
+        self._rudder_timer = timer
+        timer.start()
+
+    def _expire_rudder(self, generation):
+        with self._rudder_lock:
+            if generation != self._rudder_generation or self._rudder_key is None:
+                return
+            remaining = self._rudder_deadline - time.monotonic()
+            if remaining > 0:
+                self._schedule_rudder_expiry(remaining)
+                return
+            self._release_steering_locked()
+
+    def _release_steering_locked(self):
+        if self._rudder_key is not None:
+            # Release only the automation-owned key. This is deliberately
+            # independent of focus: never activate a window to send key-up.
+            self.device.key_up(self._rudder_key)
+            self._rudder_key = None
+            self._rudder_changed_at = time.monotonic()
+        self._rudder_notch = 0
+        self._rudder_generation += 1
+        if self._rudder_timer is not None:
+            self._rudder_timer.cancel()
+            self._rudder_timer = None
+
+    def release_steering(self):
+        """Cancel the leased key immediately, without forward/stop commands."""
+        with self._rudder_lock:
+            if self._rudder_key is not None:
+                self._release_steering_locked()
+
+    def steering_state(self):
+        """Return the actual key order and its last successful edge time."""
+        with self._rudder_lock:
+            return self._rudder_notch / self.MAX_RUDDER_NOTCH, self._rudder_changed_at
 
     def set_movement(self, throttle: float, rudder: float):
         self._ensure_target_focus()
         throttle = self._clamp(throttle)
         rudder = self._clamp(rudder)
-        self._set_throttle_notch(self._notch_for(throttle))
+        # Renew/neutralize the helm before a potentially long telegraph update.
         self._set_rudder(rudder)
-        self._record("movement", throttle, rudder)
+        try:
+            self._set_throttle_notch(self._notch_for(throttle))
+        except Exception:
+            self.release_steering()
+            raise
+        self._record("movement", throttle, self.steering_state()[0])
 
     def steer_left(self, amount: float = 0.7):
         self.set_movement(self._throttle_notch / self.MAX_NOTCH, -abs(amount))
@@ -313,10 +381,11 @@ class KeyboardController:
         """
         self._ensure_target_focus()
         self.device.key_up("s")
-        # From FULL reverse to FULL ahead spans eight telegraph steps.
+        # Saturate FULL ahead even if initial key events were dropped.
         for _ in range(self.MAX_NOTCH * 2):
             self.device.tap("w")
         self._throttle_notch = self.MAX_NOTCH
+        self._throttle_known = True
         self._record("full_speed_reassert", 1.0, 0.0)
 
     def toggle_tactical_map(self):
@@ -335,16 +404,8 @@ class KeyboardController:
         self.reassert_full_speed()
 
     def _resynchronize_rudder(self):
-        self.device.key_up("q")
-        self.device.key_up("e")
-        # Four Q taps reach hard-left from any real rudder state; two E taps
-        # then land exactly at neutral. This repairs cache drift left by native
-        # autopilot or a manual keyboard takeover without guessing direction.
-        for _ in range(self.MAX_RUDDER_NOTCH * 2):
-            self.device.tap("q")
-        for _ in range(self.MAX_RUDDER_NOTCH):
-            self.device.tap("e")
-        self._rudder_notch = 0
+        with self._rudder_lock:
+            self._release_steering_locked()
 
     def takeover_from_autopilot(self):
         """Backward-compatible alias for deterministic control hand-off."""
@@ -467,7 +528,8 @@ class KeyboardController:
         return tuple(getattr(self.device, "recent_injected_key_ticks_ms", ()))
 
     def pause_automation(self):
-        """Keep the current telegraph and Q/E rudder notch unchanged."""
+        """Release the held rudder; leave the engine telegraph unchanged."""
+        self.release_steering()
         self._record(
             "manual_intervention_pause",
             self._throttle_notch / self.MAX_NOTCH,
@@ -480,26 +542,32 @@ class KeyboardController:
         if marker is not None:
             marker()
 
+    def brake_at_shore(self):
+        """Synchronize STOP from the astern limit; never accelerate into land."""
+        self._ensure_target_focus()
+        self.release_steering()
+        self._stop_via_astern()
+        self._record("shore_stop", 0., 0.)
+
+    def _stop_via_astern(self):
+        for _ in range(self.MAX_NOTCH - self.FULL_ASTERN):
+            self.device.tap("s")
+        self.device.tap("w")  # On a surface ship STOP is one notch above BACK.
+        self._throttle_notch = 0
+        self._throttle_known = True
+
     def stop(self):
         """Deterministically establish STOP and neutral rudder from any state."""
+        self.release_steering()
         self._ensure_target_focus()
-        # Cached notches can be stale after native autopilot or manual input.
-        # Saturate each real game control to one endpoint, then step back to
-        # neutral. This is bounded and correct for every engine/rudder state.
-        self.device.key_up("q")
-        self.device.key_up("e")
-        for _ in range(self.MAX_RUDDER_NOTCH * 2):
-            self.device.tap("q")
-        for _ in range(self.MAX_RUDDER_NOTCH):
-            self.device.tap("e")
-        self._rudder_notch = 0
         self.device.key_up("s")
         for _ in range(self.MAX_NOTCH * 2):
             self.device.tap("w")
         for _ in range(self.MAX_NOTCH):
             self.device.tap("s")
         self._throttle_notch = 0
+        self._throttle_known = True
         # Release all movement keys even if an earlier injection was interrupted.
-        for key in ("a", "d", "q", "e", "w", "s"):
+        for key in ("w", "s"):
             self.device.key_up(key)
         self._record("neutral_stop", 0.0, 0.0)

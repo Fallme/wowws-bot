@@ -29,12 +29,22 @@ class TelegraphBackend(RecordingBackend):
         self.actual_rudder = actual_rudder
         self.notch_history = [actual_notch]
 
+    def key_down(self, key):
+        super().key_down(key)
+        if key in {"a", "d"}:
+            self.actual_rudder = -2 if key == "a" else 2
+
+    def key_up(self, key):
+        super().key_up(key)
+        if key in {"a", "d"}:
+            self.actual_rudder = 0
+
     def tap(self, key):
         super().tap(key)
         if key == "w":
             self.actual_notch = min(4, self.actual_notch + 1)
         elif key == "s":
-            self.actual_notch = max(-4, self.actual_notch - 1)
+            self.actual_notch = max(-1, self.actual_notch - 1)
         elif key == "q":
             self.actual_rudder = max(-2, self.actual_rudder - 1)
         elif key == "e":
@@ -100,7 +110,7 @@ def test_same_millisecond_native_dispatches_each_notify_observer():
     assert observed == [controller, controller]
 
 
-@pytest.mark.parametrize("actual_notch", range(-4, 5))
+@pytest.mark.parametrize("actual_notch", range(-1, 5))
 def test_reduction_never_crosses_stop_when_cached_and_actual_telegraph_disagree(
     actual_notch,
 ):
@@ -115,7 +125,7 @@ def test_reduction_never_crosses_stop_when_cached_and_actual_telegraph_disagree(
     assert controller.last_dispatch.throttle_notch == 1
 
 
-@pytest.mark.parametrize("actual_notch", range(-4, 5))
+@pytest.mark.parametrize("actual_notch", range(-1, 5))
 def test_upshift_also_recovers_when_cached_and_actual_telegraph_disagree(actual_notch):
     backend = TelegraphBackend(actual_notch)
     controller = KeyboardController(backend)
@@ -127,7 +137,7 @@ def test_upshift_also_recovers_when_cached_and_actual_telegraph_disagree(actual_
     assert controller.last_dispatch.throttle_notch == 4
 
 
-@pytest.mark.parametrize("actual_notch", range(-4, 5))
+@pytest.mark.parametrize("actual_notch", range(-1, 5))
 def test_negative_request_is_clamped_to_stop_without_entering_reverse(actual_notch):
     backend = TelegraphBackend(actual_notch)
     controller = KeyboardController(backend)
@@ -140,7 +150,7 @@ def test_negative_request_is_clamped_to_stop_without_entering_reverse(actual_not
     assert controller.last_dispatch.throttle_notch == 0
 
 
-@pytest.mark.parametrize("actual_notch", range(-4, 5))
+@pytest.mark.parametrize("actual_notch", range(-1, 5))
 def test_full_speed_reassert_recovers_from_every_possible_actual_notch(actual_notch):
     backend = TelegraphBackend(actual_notch)
     controller = KeyboardController(backend)
@@ -152,16 +162,16 @@ def test_full_speed_reassert_recovers_from_every_possible_actual_notch(actual_no
     assert controller.last_dispatch.throttle_notch == 4
 
 
-@pytest.mark.parametrize("actual_notch", range(-4, 5))
-@pytest.mark.parametrize("actual_rudder", range(-2, 3))
+@pytest.mark.parametrize("actual_notch", range(-1, 5))
+@pytest.mark.parametrize("actual_rudder", [-1, 0, 1])
 def test_control_handoff_normalizes_every_engine_and_rudder_state(
     actual_notch,
     actual_rudder,
 ):
-    backend = TelegraphBackend(actual_notch, actual_rudder)
+    backend = TelegraphBackend(actual_notch)
     controller = KeyboardController(backend)
     controller._throttle_notch = 3
-    controller._rudder_notch = -1
+    controller._set_rudder(actual_rudder)
 
     controller.resynchronize_forward_controls()
 
@@ -169,6 +179,7 @@ def test_control_handoff_normalizes_every_engine_and_rudder_state(
     assert backend.actual_rudder == 0
     assert controller.last_dispatch.throttle_notch == 4
     assert controller.last_dispatch.rudder_notch == 0
+    assert not any(key in {"q", "e"} for _, key in backend.events)
 
 
 def test_rudder_holds_one_key_and_releases_before_switching():
@@ -181,14 +192,7 @@ def test_rudder_holds_one_key_and_releases_before_switching():
     controller.set_movement(0.0, 0.0)
 
     assert backend.events == [
-        ("tap", "q"),
-        ("tap", "q"),
-        ("tap", "e"),
-        ("tap", "e"),
-        ("tap", "e"),
-        ("tap", "e"),
-        ("tap", "q"),
-        ("tap", "q"),
+        ("down", "a"), ("up", "a"), ("down", "d"), ("up", "d"),
     ]
 
 
@@ -201,21 +205,31 @@ def test_stop_returns_telegraph_to_zero_and_releases_all_keys():
 
     assert backend.events.count(("tap", "s")) == 5
     assert backend.events.count(("tap", "w")) == 16
-    assert backend.events.count(("tap", "q")) >= 2
-    for key in ("a", "d", "q", "e", "w", "s"):
+    assert not any(key in {"q", "e"} for _, key in backend.events)
+    for key in ("d", "w", "s"):
         assert ("up", key) in backend.events
 
 
-@pytest.mark.parametrize("actual_notch", range(-4, 5))
-@pytest.mark.parametrize("actual_rudder", range(-2, 3))
-def test_stop_normalizes_every_actual_state_even_when_both_caches_say_neutral(
+@pytest.mark.parametrize("actual", range(-1,5))
+def test_shore_brake_finishes_one_notch_above_astern_without_a_forward_surge(actual):
+    backend = TelegraphBackend(actual)
+    controller = KeyboardController(backend)
+    controller.brake_at_shore()
+    assert backend.actual_notch == 0
+    assert max(backend.notch_history) == max(actual,0)
+    assert backend.events.count(("tap","w")) == 1
+
+
+@pytest.mark.parametrize("actual_notch", range(-1, 5))
+@pytest.mark.parametrize("actual_rudder", [-1, 0, 1])
+def test_stop_normalizes_every_throttle_state_and_releases_held_rudder(
     actual_notch,
     actual_rudder,
 ):
-    backend = TelegraphBackend(actual_notch, actual_rudder)
+    backend = TelegraphBackend(actual_notch)
     controller = KeyboardController(backend)
     controller._throttle_notch = 0
-    controller._rudder_notch = 0
+    controller._set_rudder(actual_rudder)
 
     controller.stop()
 
@@ -343,6 +357,9 @@ def test_manual_pause_releases_rudder_but_preserves_engine_notch():
 
     assert backend.events.count(("tap", "s")) == 0
     assert backend.events.count(("tap", "q")) == 0
+    assert [event for event in backend.events if event[1] in {"a", "d"}] == [
+        ("down", "d"), ("up", "d")
+    ]
     assert controller.last_dispatch.action == "manual_intervention_pause"
     assert controller.last_dispatch.throttle_notch == 4
 

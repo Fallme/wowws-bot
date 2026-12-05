@@ -27,7 +27,9 @@ def test_new_match_resets_active_evidence():
     tracker.observe(ScreenState.BATTLE, 1100, 0)
     assert tracker.observe(ScreenState.BATTLE, 1099, 1) == BattlePhase.ACTIVE
     assert tracker.observe(ScreenState.BATTLE, 59, 2) == BattlePhase.ACTIVE
+    assert tracker.observe(ScreenState.BATTLE, None, 2.5) == BattlePhase.ACTIVE
     tracker.observe(ScreenState.LOADING, None, 3)
+    assert tracker.observe(ScreenState.BATTLE, None, 3.5) == BattlePhase.UNKNOWN
     assert tracker.observe(ScreenState.BATTLE, 1200, 4) == BattlePhase.PREPARING
 
 

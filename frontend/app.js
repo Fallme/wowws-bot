@@ -69,18 +69,40 @@ function renderMinimapTelemetry(data){
   const line=$("#routeLine");if(player&&target){const size=$("#routeVisual").clientWidth||210,dx=(target[0]-player[0])*size,dy=(target[1]-player[1])*size;line.hidden=false;line.style.left=`${player[0]*100}%`;line.style.top=`${player[1]*100}%`;line.style.width=`${Math.hypot(dx,dy)}px`;line.style.transform=`rotate(${Math.atan2(dy,dx)*180/Math.PI}deg)`;}else line.hidden=true;
   const zones=Array.isArray(data.capture_zones)?data.capture_zones:[],zoneLayer=$("#mapZones");zoneLayer.replaceChildren(...zones.map(item=>{const point=normalizedPoint(item.position);if(!point)return null;const zoneState=["friendly","hostile","neutral"].includes(item.state)?item.state:"unknown";return radarNode(`radar-zone ${zoneState}`,String(item.label||"点").slice(0,2),point,Math.max(.025,Math.min(.25,Number(item.radius)||.05)));}).filter(Boolean));
   const islands=Array.isArray(data.minimap_islands)?data.minimap_islands:[],islandLayer=$("#mapIslands");islandLayer.replaceChildren(...islands.map(radarIsland).filter(Boolean));
+  const trail=Array.isArray(data.minimap_trail)?data.minimap_trail:[],trailSvg=$("#mapTrail"),trailLine=$("#mapTrailLine");
+  const trailPoints=trail.map(normalizedPoint).filter(Boolean).map(point=>`${(point[0]*100).toFixed(2)},${(point[1]*100).toFixed(2)}`);
+  if(trailPoints.length>1){trailLine.setAttribute("points",trailPoints.join(" "));trailSvg.hidden=false;}
+  else{trailLine.setAttribute("points","");trailSvg.hidden=true;}
   const contacts=Array.isArray(data.minimap_contacts)?data.minimap_contacts:[],contactLayer=$("#mapContacts");contactLayer.replaceChildren(...contacts.map(item=>{const point=normalizedPoint(item.position);return point?radarNode("radar-contact",item.kind==="enemy"?"◆":"•",point):null;}).filter(Boolean));
   const inside=data.inside_capture_point&&data.capture_zone_label?` · 已进入${data.capture_zone_label}点`:"";$("#routePhase").title=`小地图敌舰 ${Number(data.minimap_enemy_count||0)} 艘${inside}`;
 }
 
+const observePreparation=createPreparationTracker();
+function showPreparation(prep, offline=false){
+  const chip=$("#systemChip"), report=$("#prepReport");
+  chip.classList.toggle("preparing",Boolean(prep && !prep.quiet));
+  chip.classList.toggle("no-report",Boolean(offline || prep?.quiet));
+  report.hidden=!prep && !offline;
+  report.classList.toggle("quiet",Boolean(offline || prep?.quiet));
+  const detail=offline?"控制台连接中断，日志保留在最后一次回报":prep?.detail||"";
+  if($("#prepDetail").textContent!==detail)$("#prepDetail").textContent=detail;
+  $("#prepAge").textContent=prep?(prep.age<1?"刚收到回报":`${prep.age} 秒无新回报`):"";
+  if(prep)$("#systemStatus").textContent=prep.quiet?"准备中 · 等待回报":`准备中 · ${prep.step}`;
+}
 async function pollStatus(){
+  if(pollStatus.busy)return;
+  pollStatus.busy=true;
+  const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),7000);
   try{
-    const data=await api("/api/status"),wasRunning=state.running;state.running=data.running;state.paused=Boolean(data.paused_by_user||data.manual_intervention_latched||data.manual_intervention_active);state.terminating=Boolean(data.terminating);state.resumeCandidate=data.resume_candidate||null;state.runId=data.run_id||state.runId;state.startedAt=data.started_at||state.startedAt;state.completed=Number(data.completed_rounds||0);state.current=Number(data.current_round||0);state.rewardsStatus=data.rewards_status||"pending";state.rewardsRound=Number(data.rewards_round||0);const reportedShip=data.ship;if(!state.userSelectedShip&&reportedShip&&(reportedShip==="custom"||state.config?.ships[reportedShip])&&reportedShip!==state.ship){state.ship=reportedShip;}if(wasRunning!==state.running)renderConfig();renderPrimaryAction();
+    const data=await api("/api/status",{signal:controller.signal}),wasRunning=state.running;state.running=data.running;state.paused=Boolean(data.paused_by_user||data.manual_intervention_latched||data.manual_intervention_active);state.terminating=Boolean(data.terminating);state.resumeCandidate=data.resume_candidate||null;state.runId=data.run_id||state.runId;state.startedAt=data.started_at||state.startedAt;state.completed=Number(data.completed_rounds||0);state.current=Number(data.current_round||0);state.rewardsStatus=data.rewards_status||"pending";state.rewardsRound=Number(data.rewards_round||0);const reportedShip=data.ship;if(!state.userSelectedShip&&reportedShip&&(reportedShip==="custom"||state.config?.ships[reportedShip])&&reportedShip!==state.ship){state.ship=reportedShip;}if(wasRunning!==state.running)renderConfig();renderPrimaryAction();
     $("#systemStatus").textContent=statusLabels[data.state]||data.state||"待机";$("#systemChip").classList.toggle("live",data.running);$("#liveBadge").textContent=data.running?"LIVE":"OFFLINE";$("#liveBadge").classList.toggle("live",data.running);
     if(data.running&&!state.paused&&["preparing","recovering","battle"].includes(data.state)){
       const phaseLabels={loading:"加载中",preparing:"准备阶段 · 尚未开战",active:"正式战斗",unknown:"等待确认战斗阶段"};
       if(data.battle_phase)$("#systemStatus").textContent=phaseLabels[data.battle_phase]||statusLabels[data.state];
     }
+    if(state.paused)$("#systemStatus").textContent="已暂停";
+    if(state.terminating)$("#systemStatus").textContent="正在终止";
+    showPreparation(observePreparation(data));
     if(data.calibration)state.calibration=data.calibration;renderCalibration();$("#stopBtn").disabled=(!data.running&&!state.resumeCandidate)||state.terminating;$("#progressMessage").textContent=state.resumeCandidate?`上一组已完成 ${state.resumeCandidate.completed_rounds} 局；点击继续接续，或先终止再开始新任务`:data.message||"等待任务启动";$("#runId").textContent=data.run_id?`#${data.run_id}`:"—";
     const ship=data.ship_display_name||state.config?.ships[data.ship]?.name||data.ship||"—";$("#activeSetup").textContent=`${ship} · ${labels[data.mode]||data.mode||"—"}`;
     const elapsed=data.elapsed_seconds!=null?Number(data.elapsed_seconds):(state.startedAt?Date.now()/1000-state.startedAt:0);$("#elapsedTime").textContent=duration(elapsed);
@@ -92,13 +114,14 @@ async function pollStatus(){
     const source=data.distance_source==="ocr"?"OCR":data.distance_source==="minimap_grid"?"小地图":"";$("#targetDistance").textContent=data.target_distance_km==null?"—":`${Number(data.target_distance_km).toFixed(1)} km${source?` · ${source}`:""}`;
     const provider=data.ocr_provider==="CUDAExecutionProvider"?"GPU":data.ocr_provider==="CPUExecutionProvider"?"CPU":data.ocr_provider||"—";$("#visionStatus").textContent=`${provider} · ${data.frame_status||"—"}`;const ocrActive=data.running&&["GPU","CPU"].includes(provider);$("#ocrRuntimeStatus").textContent=`OCR ${ocrActive?provider:data.running?"准备中":"待机"}`;$("#ocrRuntimeStatus").classList.toggle("active",ocrActive);$("#feedbackStatus").textContent=data.movement_verified?"位移已确认":data.safety_state==="tripped"?"安全熔断":"等待反馈";$("#roundState").textContent=data.stop_after_current?"本局结束后停止":data.state==="battle"?`第 ${state.current} 局进行中`:statusLabels[data.state]||"未开始";
     $("#autopilotStatus").textContent=data.autopilot_enabled?(data.autopilot_confirmed?"已确认 · 原生航线":"等待左下角启用确认"):"未开启 · 小地图接管";
-    const observedRudder=data.rudder_indicator||"neutral",commanded=Number(data.commanded_rudder||0);$("#rudderStatus").textContent=observedRudder==="autopilot"?"原生自动舵":observedRudder==="Q"?"Q 左舵":observedRudder==="E"?"E 右舵":Math.abs(commanded)>=.1?(commanded<0?"Q 左舵":"E 右舵"):"中舵";
+    const rudderLabels={autopilot:"原生自动舵",A:"A 左舵",D:"D 右舵",left:"左舵",right:"右舵",Q:"Q 左舵",E:"E 右舵"};$("#rudderStatus").textContent=rudderLabels[data.rudder_indicator]||"中舵";
     const island=data.island_distance==null?"山体安全":`前方山体 ${Number(data.island_distance).toFixed(2)}`,enemyCount=Number(data.minimap_enemy_count||0);$("#mapSituation").textContent=`敌舰 ${enemyCount} · ${island}`;
-    const navLabels={native_autopilot:"原生自动航线",minimap_capture_zone:"点位远端",minimap_capture_zone_fallback:"点位远端接管",minimap_center:"地图中央",minimap_island_waypoint:"绕岛航点",minimap_route_blocked:"等待安全航路"};$("#navigationStatus").textContent=navLabels[data.navigation_source]||data.navigation_source||"等待小地图";
+    const navLabels={native_autopilot:"原生自动航线",minimap_capture_zone:"点位远端",minimap_capture_zone_fallback:"点位远端接管",minimap_center:"地图中央",minimap_forward_push:"穿过中央向前推进",minimap_island_waypoint:"绕岛航点",minimap_route_blocked:"等待安全航路"};$("#navigationStatus").textContent=navLabels[data.navigation_source]||data.navigation_source||"等待小地图";
     const dead=data.health_percent!=null&&Number(data.health_percent)<=0;const hp=data.health_percent==null?"生命 —":dead?"死亡":`生命 ${Number(data.health_percent).toFixed(0)}%`;const hazards=dead?[]:[data.on_fire?"着火":"",data.flooding?"进水":""].filter(Boolean);$("#shipStatus").textContent=dead?"死亡":`${hp}${hazards.length?` · ${hazards.join("/")}`:" · 正常"}`;$("#speedStatus").textContent=data.speed_knots==null?"—":`${Number(data.speed_knots).toFixed(1)} kt`;
     const headingVector=normalizedVector(data.minimap_heading);$("#headingStatus").textContent=headingVector?`${Math.round((Math.atan2(headingVector[1],headingVector[0])*180/Math.PI+450)%360)}°`:"—";const otherReady=data.other_consumables_ready??data.heal_ready;$("#consumableStatus").textContent=`R ${data.damage_control_ready?"可用":"冷却"} · 其他 ${otherReady?"可用":"冷却"}`;
     renderLiveLog(data.log);
-  }catch(error){$("#systemStatus").textContent="连接中断";$("#systemChip").classList.remove("live");}
+  }catch(error){showPreparation(null,true);$("#systemStatus").textContent="连接中断";$("#systemChip").classList.remove("live");$("#liveBadge").textContent="OFFLINE";$("#liveBadge").classList.remove("live");}
+  finally{clearTimeout(timeout);pollStatus.busy=false;}
 }
 function renderTaskTotals(run){
   $("#creditsTotal").textContent=number(run?.credits);

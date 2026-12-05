@@ -100,13 +100,13 @@ def test_enemy_pursuit_still_yields_to_island():
     assert command.rudder == -1
 
 
-def test_enemy_target_is_not_blended_back_toward_cap():
+def test_unverified_enemy_without_player_pose_does_not_replace_cap():
     bot = BattleBot(1, {'strategy': {'pursue_enemies': True}}, vision=object(), gamepad=object())
     target, _ = bot._kinematic_target_normalized(BattleAnalysis(
         image=None, width=500, height=500,
         nearest_enemy_normalized=(0.2,0.4), navigation_target_normalized=(0.8,0.9),
         minimap_target_bearing=-0.6))
-    assert target == (0.2,0.4)
+    assert target == (0.8,0.9)
 
 
 def test_calibration_recovers_known_steady_circle():

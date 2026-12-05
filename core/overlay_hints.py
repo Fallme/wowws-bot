@@ -1,4 +1,4 @@
-"""Recognize explicit Esc-to-close hints in the two upper game-window corners."""
+"""Recognize explicit Esc-to-close hints in game-window overlays."""
 
 import logging
 import math
@@ -14,6 +14,13 @@ _CLOSE_WORDS = frozenset({"x", "×", "关闭", "關閉", "返回", "取消", "ba
 _FORBIDDEN_WORDS = (
     "离开", "離開", "退出", "菜单", "菜單", "设置", "設置",
     "leave", "exit", "menu", "setting", "options",
+)
+_LOGIN_PAGE_VETO = (
+    "胜利", "失敗", "失败", "继续战斗", "繼續戰鬥", "加入战斗", "加入戰鬥",
+    "每日奖励", "每日獎勵", "开始战斗", "開始戰鬥",
+    "victory", "defeat", "joinbattle", "continuebattle", "dailyreward",
+    "加载中", "載入中", "请稍候", "請稍候", "正在连接", "正在連接",
+    "登录", "登入", "loading", "connecting", "login", "signin",
 )
 
 
@@ -204,3 +211,52 @@ def escape_close_hint(image, backend) -> tuple[int, int] | None:
         round(sum(point[0] for point in cluster) / len(cluster)),
         round(sum(point[1] for point in cluster) / len(cluster)),
     )
+
+
+def login_ad_escape_hint(image, backend):
+    """Read a movable Esc badge on a *login ad* without changing global Esc policy.
+
+    The caller must first establish the pre/post daily-reward login context,
+    exclude known game scenes, and enforce a per-stage action budget.  A lone
+    Esc is allowed here because news/ad keycaps often omit a legible close
+    glyph; battle-exit/menu wording anywhere in the OCR result vetoes it.
+    Returns (point, structured_tokens, safe_to_fallback), where point can be None.
+    """
+    if (backend is None or not callable(getattr(backend, "recognize", None))
+            or not isinstance(image, np.ndarray) or image.ndim != 3
+            or image.shape[2] < 3 or image.size == 0):
+        return None, [], False
+    height, width = image.shape[:2]
+    raw = list(backend.recognize(image) or ())
+    tokens = _tokens_in_crop(raw, width, height)
+    records = []
+    for token in raw[:100]:
+        try:
+            confidence = float(token.confidence)
+            box = np.asarray(token.box, dtype=float)
+            if box.shape != (4, 2) or not np.isfinite(confidence) or not np.all(np.isfinite(box)):
+                continue
+            records.append({"text": str(token.text), "confidence": confidence,
+                            "box": box.tolist()})
+        except (AttributeError, TypeError, ValueError):
+            continue
+    # A spectator/battle-exit prompt is not a login ad, even if some other
+    # token in the full-screen OCR resembles a close keycap.
+    if any(any(word in text for word in (*_FORBIDDEN_WORDS, *_LOGIN_PAGE_VETO))
+           for text, *_ in tokens):
+        return None, records, False
+    points = []
+    for key in tokens:
+        text, x1, y1, x2, y2 = key
+        if text.count("esc") != 1:
+            continue
+        remainder = text.replace("esc", "", 1)
+        if remainder and remainder not in _CLOSE_WORDS:
+            continue
+        nearby = [token for token in tokens if _adjacent(key, token)]
+        if any(any(word in token[0] for word in _FORBIDDEN_WORDS)
+               for token in nearby):
+            continue
+        points.append((round((x1 + x2) / 2), round((y1 + y2) / 2)))
+    # Two separate Esc prompts mean the page cannot be safely interpreted.
+    return (points[0] if len(points) == 1 else None), records, bool(tokens) and len(points) <= 1

@@ -27,13 +27,17 @@ from core.ocr import (
     ViewportTargetTracker,
 )
 from core.terrain import confirm_terrain, extend_template
-from core.torpedo_hud import confirm_torpedo_reload, detect_main_gun_selected, detect_torpedo_weapon, inspect_torpedo_hud
+from core.torpedo_hud import TorpedoHud, confirm_torpedo_reload, detect_main_gun_selected, detect_torpedo_weapon, inspect_torpedo_hud
+from core.live_navigation_guard import read_helm_fix
 from core.window import get_client_rect, physical_click
 from core.minimap_geometry import confirm_capture_zones
-from core.tracking import ArrowHeadingFilter, ConsecutivePointFilter, NavigationTargetLock
+from strategy.opening_waypoint import select_cap, stern_has_water
+from strategy.secondary_course import SecondaryCourse, SecondaryLeg
+from core.tracking import MAP_FIX_MAX_GAP, ArrowHeadingFilter, ConsecutivePointFilter, NavigationTargetLock, PoseReacquisition
 from core.ui import ScreenState
 from core.vision import CaptureZone, PlayerPose, Vision
 from strategy.secondary_movement import (
+    fallback_contact_allowed,
     MovementMode,
     SecondaryMovementController,
     SecondaryMovementInput,
@@ -41,6 +45,7 @@ from strategy.secondary_movement import (
 from strategy.route_planner import CoarseRoutePlanner
 from strategy.island_route import IslandRoutePlanner
 from strategy.helm_model import HelmModel, MapMotion, YawMotion
+from strategy.ship_dynamics import DriveObserver, DriveProfile
 from strategy.native_navigation import NativeRouteWatchdog
 from strategy.stuck_recovery import StuckRecoveryController
 
@@ -82,6 +87,8 @@ def prune_debug_runs(root: Path, keep: int) -> int:
     runs.sort(key=lambda entry: entry.stat().st_mtime)
     removed = 0
     for entry in runs[: len(runs) - keep]:
+        if (entry / "replay.json").exists() and not (Path(root) / "replays" / entry.name / "replay.json").is_file():
+            continue  # Compact archive did not finish; keep its only copy.
         shutil.rmtree(entry, ignore_errors=True)
         removed += 1
     if removed:
@@ -119,6 +126,12 @@ class BattleAnalysis:
     ended: bool = False
     in_battle: bool = False
     navigation_blocked: bool = False
+    bow_near_shore: bool = False
+    stern_water: bool = False
+    coast_checked: bool = False
+    confirmed_cap: bool = False
+    secondary_course: SecondaryLeg | None = None
+    secondary_route_checked: bool = False
     enemy_source: str = "none"
     visible_target: bool = False
     target_offset_x: float | None = None
@@ -137,6 +150,13 @@ class BattleAnalysis:
     minimap_heading: tuple[float, float] | None = None
     nearest_enemy_normalized: tuple[float, float] | None = None
     minimap_contacts: list[dict[str, Any]] = field(default_factory=list)
+    contact_scan: str = "unavailable"
+    enemy_candidate_count: int | None = None
+    pose_age_seconds: float | None = None
+    pose_source: str = "missing"
+    heading_source: str = "missing"
+    ground_course: tuple[float, float] | None = None
+    minimap_geometry: dict | None = None
     capture_zones: list[dict[str, Any]] = field(default_factory=list)
     minimap_islands: list[dict[str, Any]] = field(default_factory=list)
     minimap_snapshot: str = ""
@@ -166,11 +186,26 @@ class BattleAnalysis:
     on_fire: bool = False
     flooding: bool = False
     speed_knots: float | None = None
+    speed_source: str | None = None
+    drive_power_estimate: float | None = None
+    drive_seed_source: str | None = None
+    frame_observed_at: float | None = None
+    steering_frame_age_ms: float | None = None
     autopilot_enabled: bool = False
     autopilot_confirmed: bool = False
     autopilot_hud_visible: bool | None = None
     rudder_indicator: str = "neutral"
     player_pose_cached: bool = False
+    fallback_crossed_center: bool = False
+
+
+@dataclass(frozen=True)
+class PendingLaunchReceipt:
+    prefire: TorpedoHud
+    size: tuple[int, int]
+    last_frame_at: float
+    deadline: float
+    remaining: int = 2
 
 
 def torpedo_evasion_threat(
@@ -258,6 +293,8 @@ class BattleBot:
             0.25,
             float(self.strategy.get("qe_turning_radius_km", 1.0)),
         )
+        self.drive_profile = DriveProfile.from_navigation(self.ship.get("navigation", {}), self.qe_speed_knots)
+        self.drive_observer = DriveObserver()
         self.qe_prediction_horizon_seconds = max(
             30.0,
             float(self.strategy.get("qe_prediction_horizon_seconds", 120.0)),
@@ -271,6 +308,7 @@ class BattleBot:
         # tests; the default implementation is now native keyboard SendInput.
         self._owns_gamepad = gamepad is None
         self.gamepad = gamepad or create_input_controller(hwnd=hwnd)
+        self.helm_model.held_rudder = getattr(self.gamepad, "held_rudder", False) is True
         self._distance_ocr_async = distance_reader is None
         self.distance_reader = distance_reader or TargetDistanceReader(
             minimum_confidence=float(
@@ -381,7 +419,11 @@ class BattleBot:
         )
         self.minimap_target_filter = ConsecutivePointFilter(match_radius=18)
         self.navigation_target_lock = NavigationTargetLock()
+        self.secondary_course = SecondaryCourse()
         self.arrow_heading_filter = ArrowHeadingFilter()
+        self.pose_gate = PoseReacquisition()
+        self._contact_frame_at = None
+        self._map_epoch = 0
         self.route_planner = CoarseRoutePlanner(
             zone_match_ratio=float(
                 self.strategy.get("capture_zone_match_ratio", 0.08)
@@ -409,6 +451,7 @@ class BattleBot:
         self._last_torpedo_attempt = 0.0
         self._last_torpedo_release = 0.0
         self._torpedo_restore_pending = False
+        self._torpedo_receipt = None
         self._torpedo_restore_attempt_at = float("-inf")
         self._torpedo_trace = None
         self._torpedo_observed_frame = None
@@ -448,11 +491,24 @@ class BattleBot:
         self._autopilot_arrival_samples = deque(maxlen=3)
         self._autopilot_zero_speed_since: float | None = None
         self._autopilot_stall_since: float | None = None
+        # A stalled native route backs clear before anything else; the game
+        # cancels its own autopilot on manual throttle, so the waypoint is
+        # re-set after the reverse instead of handing the helm to A/D.
+        self._autopilot_reverse_until: float | None = None
         # Set on the first control frame after the M-map click.  The game can
         # spend several seconds spawning the ship and rendering its minimap;
         # low speed during that hand-off is not a native-route failure.
         self._native_autopilot_started_at: float | None = None
+        # Recent fresh player positions (normalized) for the console trail.
+        self._minimap_trail: deque[tuple[float, float]] = deque(maxlen=240)
+        # Consecutive fresh frames whose bow is inside the shoreline margin.
+        # One frame is not enough to hand a healthy native route to A/D.
+        self._bow_near_streak = 0
         self._native_spawn_position = None
+        # Native-route throttle is reduced to half at most, once per leg.
+        self._native_slow = False
+        self._shore_hold = self._shore_reverse = False
+        self._shore_clear_frames = 0
         self._island_samples = deque(maxlen=5)
         self._island_avoidance_until = 0.0
         self._island_avoidance_rudder = 0.0
@@ -516,6 +572,8 @@ class BattleBot:
         self._navigation_blocked_since = None
         self._navigation_blocked_released = False
         self.generic_center_route_active = False
+        self._fallback_inbound = None
+        self._fallback_advance_goal = None
         self.movement_feedback_failures = 0
         self._last_movement_mode = None
         self._last_ocr_at = 0.0
@@ -545,6 +603,7 @@ class BattleBot:
         old_hwnd = int(self.hwnd or 0)
         self.hwnd = new_hwnd
         if self._owns_gamepad and new_hwnd != old_hwnd:
+            self._release_manual_steering()
             self.gamepad = create_input_controller(hwnd=new_hwnd)
         intervention = getattr(self, "intervention", None)
         if intervention is not None:
@@ -591,6 +650,7 @@ class BattleBot:
         self._last_torpedo_attempt = 0.0
         self._last_torpedo_release = 0.0
         self._torpedo_restore_pending = False
+        self._torpedo_receipt = None
         self._torpedo_restore_attempt_at = float("-inf")
         self._torpedo_trace = None
         self._torpedo_observed_frame = None
@@ -611,8 +671,11 @@ class BattleBot:
         self.battle_start_time = now
         self.map_motion = MapMotion()
         self.yaw_motion = YawMotion()
+        self.drive_observer = DriveObserver()
         self.native_route_watchdog = NativeRouteWatchdog()
-        self.helm_model = HelmModel(self.qe_rudder_shift_seconds)
+        self._release_manual_steering()
+        self.helm_model = HelmModel(self.qe_rudder_shift_seconds,
+                                    held_rudder=getattr(self.gamepad, "held_rudder", False) is True)
         self._pursuit_contact_samples.clear()
         self._native_contact_last = None
         self._cached_health = 1.0
@@ -640,9 +703,15 @@ class BattleBot:
         self._autopilot_arrival_samples.clear()
         self._autopilot_zero_speed_since = None
         self._autopilot_stall_since = None
+        self._autopilot_reverse_until = None
         self._native_autopilot_started_at = None
         self._native_spawn_position = None
+        self._native_slow = False
+        self._fallback_inbound = None
+        self._fallback_advance_goal = None
         self._island_samples.clear()
+        self._shore_hold = self._shore_reverse = False
+        self._shore_clear_frames = 0
         self._island_avoidance_until = 0.0
         self._island_avoidance_rudder = 0.0
         self._capture_zone = None
@@ -694,6 +763,8 @@ class BattleBot:
             self._tactical_map_prefer_message_click = False
             self._opening_autopilot_retry_pending = False
             self._opening_autopilot_pending_target = None
+            self._minimap_trail.clear()
+            self._bow_near_streak = 0
         elif self._battle_capture_zone_layout:
             # Pixel coordinates belong to the previous framebuffer crop.
             # Re-materialize them from the frozen normalized layout so a
@@ -713,7 +784,7 @@ class BattleBot:
         self.events = EventBus()
         self._event_recorder = JsonlEventRecorder(self._debug_dir / "events.jsonl")
         self.events.subscribe(self._event_recorder)
-        self._trajectory_recorder = TrajectoryRecorder(self._debug_dir)
+        self._trajectory_recorder = TrajectoryRecorder(self._debug_dir, archive_root=DEFAULT_DEBUG_ROOT / "replays")
         self.events.subscribe(self._trajectory_recorder)
         self._round_log_handler = logging.FileHandler(
             self._debug_dir / "round.log",
@@ -729,6 +800,7 @@ class BattleBot:
         self.events.publish(
             "battle.started",
             ship=self.ship.get("name", "unknown"),
+            map_span_km=self.map_span_km,
             secondary_range_km=self.ship.get("secondary", {}).get("range"),
         )
         self.last_analysis = None
@@ -740,7 +812,10 @@ class BattleBot:
         self.feedback.reset()
         self.minimap_target_filter.reset()
         self.navigation_target_lock.reset()
+        self.secondary_course.reset()
         self.arrow_heading_filter.reset()
+        self.pose_gate = PoseReacquisition()
+        self._contact_frame_at = None
         self.route_planner.reset()
         self.island_route_planner.reset()
         self.engagement_route_planner.reset()
@@ -881,8 +956,11 @@ class BattleBot:
         previous = self._route_minimap_geometry
         self._route_minimap_geometry = geometry
         self._route_minimap_shape = tuple(shape[:2])
-        if previous is None or previous == geometry:
+        if previous is None or previous[:2] == geometry[:2]:
             return
+        self._map_epoch += 1
+        self.pose_gate = PoseReacquisition()
+        self._contact_frame_at = None
         logger.info("小地图 UI 边界变化: %s -> %s；重新确认地图与玩家位置", previous, geometry)
         self.begin_tactical_map_static_capture()
         self.route_planner.reset()
@@ -890,6 +968,7 @@ class BattleBot:
         self.engagement_route_planner.reset()
         self.minimap_target_filter.reset()
         self.navigation_target_lock.reset()
+        self.secondary_course.reset()
         self.arrow_heading_filter.reset()
         self.map_motion = MapMotion()
         self.yaw_motion = YawMotion()
@@ -1036,9 +1115,11 @@ class BattleBot:
         *,
         target_normalized: tuple[float, float] | None = None,
     ):
+        self._release_manual_steering()
         self.native_route_watchdog.reset()
         self._pursuit_contact_samples.clear()
         self._native_contact_last = None
+        self._native_slow = False
         self.opening_autopilot_active = True
         self._native_autopilot_confirmed = False
         self.generic_center_route_active = False
@@ -1051,6 +1132,11 @@ class BattleBot:
         self._autopilot_arrival_samples.clear()
         self._autopilot_zero_speed_since = None
         self._autopilot_stall_since = None
+        self._autopilot_reverse_until = None
+        self._shore_hold = self._shore_reverse = False
+        self._bow_near_streak = 0
+        # Let the first control tick start the coastline grace clock with the
+        # caller's own time base instead of mixing in the wall clock.
         self._native_autopilot_started_at = None
         self.last_movement_command = None
         self.last_movement_reason = (
@@ -1112,6 +1198,10 @@ class BattleBot:
         self._autopilot_stall_since = None
         self._autopilot_hud_absent_since = None
         self._native_autopilot_started_at = None
+        if not self.generic_center_route_active:
+            self.movement.reset()
+            self.navigation_target_lock.reset()
+            self.engagement_route_planner.reset()
         self.generic_center_route_active = True
         self._last_movement_mode = None
         self.last_movement_reason = reason or "通用驾驶接管，驶向地图中央"
@@ -1123,7 +1213,7 @@ class BattleBot:
         self.native_route_watchdog.reset()
         # A stalled native route owns the game's real rudder and telegraph
         # independently of our caches. Cancel it with a deterministic
-        # forward/neutral hand-off before generic Q/E resumes; otherwise a
+        # forward/neutral hand-off before generic A/D resumes; otherwise a
         # stale green HUD can be rediscovered and lock the bot at zero speed.
         if synchronize_forward:
             self._resynchronize_forward_controls()
@@ -1136,7 +1226,7 @@ class BattleBot:
         self.autopilot_retry_pending = True
         # The game's green route indicator can remain visible after a manual
         # forward/neutral takeover.  Never let that stale HUD re-arm native
-        # autopilot in the same match, or Q/E becomes locked again on every
+        # autopilot in the same match, or A/D becomes locked again on every
         # other frame while the ship remains pressed against terrain.
         self.native_autopilot_abandoned = True
         self.last_movement_command = None
@@ -1167,12 +1257,44 @@ class BattleBot:
         analysis.navigation_source = "minimap_center"
 
     def _apply_generic_objective(self, analysis: BattleAnalysis):
-        """Preserve a confirmed cap route; use map centre only without a cap."""
-        if analysis.capture_zone_center_normalized is not None:
-            # Keep the independently confirmed cap/route instead of replacing
-            # it with a geometric map centre after every native handoff.
-            return
+        """Go inward, then keep advancing across mid-map instead of orbiting."""
         self._apply_map_center_objective(analysis)
+        position, heading = analysis.minimap_player_normalized, analysis.minimap_heading
+        if analysis.player_pose_cached or position is None or heading is None:
+            return
+        if self._fallback_inbound is None:
+            anchor = self._native_spawn_position or position
+            inward = (.5 - anchor[0], .5 - anchor[1])
+            length = math.hypot(*inward)
+            if length < .10 and self._native_spawn_position is None:
+                inward = heading
+                length = math.hypot(*inward)
+            if length > 1e-6:
+                self._fallback_inbound = (inward[0] / length, inward[1] / length)
+        if (self._fallback_advance_goal is None and self._fallback_inbound is not None
+                and analysis.map_center_distance_km is not None
+                and analysis.map_center_distance_km <= 5.0):
+            self._fallback_advance_goal = tuple(.5 + .24 * axis for axis in self._fallback_inbound)
+        goal = self._fallback_advance_goal
+        if goal is None:
+            return
+        dx, dy = goal[0] - position[0], goal[1] - position[1]
+        distance = math.hypot(dx, dy) * self.map_span_km
+        # Once beyond the forward goal's plane, do not U-turn to hit it exactly.
+        hx, hy = self._fallback_inbound
+        passed = dx * hx + dy * hy <= 0.0
+        ahead = not (passed or distance <= 3.0)
+        analysis.fallback_crossed_center = True
+        analysis.inside_capture_point = not ahead
+        analysis.navigation_target_normalized = goal
+        analysis.navigation_source = "minimap_forward_push"
+        analysis.capture_point_distance_km = distance if ahead else None
+        analysis.capture_point_bearing = (
+            math.atan2(heading[0] * dy - heading[1] * dx,
+                       heading[0] * dx + heading[1] * dy) / math.pi if ahead else 0.0
+        )
+        analysis.route_phase = "transit" if ahead else "station"
+        analysis.route_arrived = not ahead
 
     def _minimap_pixels_to_km(self, minimap, pixel_distance):
         return self.vision.minimap_pixels_to_km(minimap, pixel_distance) * self.map_span_km / 50.0
@@ -1182,10 +1304,20 @@ class BattleBot:
     ) -> tuple[tuple[float, float] | None, str]:
         """Choose an engagement goal; hold course only while closing range."""
         objective = analysis.navigation_target_normalized
+        if analysis.secondary_course is not None:
+            return analysis.secondary_course.point, analysis.secondary_course.phase
         if analysis.navigation_source == "minimap_island_waypoint":
             return objective, "绕岛航点"
-        enemy = analysis.nearest_enemy_normalized
+        if analysis.confirmed_cap:
+            return objective, "占领点"
+        enemy = (None if analysis.secondary_route_checked or self.strategy.get("pursue_enemies",False)
+                 else analysis.nearest_enemy_normalized)
         enemy_bearing = analysis.minimap_target_bearing
+        if self.generic_center_route_active and not fallback_contact_allowed(
+            enemy_bearing, analysis.map_center_bearing, analysis.map_center_distance_km,
+            crossed_center=analysis.fallback_crossed_center,
+        ):
+            enemy = None
         range_km = float(self.ship.get("secondary", {}).get("range", 11.4))
         # A forward projection is only a holding course while it closes range.
         # Once the enemy lies abeam/astern, that projection becomes a retreat.
@@ -1200,7 +1332,10 @@ class BattleBot:
                 and analysis.minimap_heading is not None
                 and ((enemy is not None and closing_enemy and analysis.minimap_distance_km is not None
                       and analysis.minimap_distance_km <= range_km * .85)
-                     or (enemy is None and analysis.inside_capture_point))):
+                     or (enemy is None and (analysis.inside_capture_point
+                         or (self.generic_center_route_active and not analysis.fallback_crossed_center
+                             and analysis.map_center_distance_km is not None
+                             and analysis.map_center_distance_km <= 5.0))))):
             # Once in range, chasing the exact enemy/point centre continually
             # demands a U-turn. Project ahead and let yaw damping/terrain own
             # steering while the slower telegraph preserves engagement time.
@@ -1208,20 +1343,24 @@ class BattleBot:
             hx, hy = analysis.minimap_heading
             length = math.hypot(hx, hy)
             if length > .01:
-                step = 2.0 / max(self.map_span_km, 1.0)
+                step_km = 5.0 if self.generic_center_route_active and enemy is None else 2.0
+                step = step_km / max(self.map_span_km, 1.0)
                 projected = (max(.02, min(.98, x + hx/length*step)),
                              max(.02, min(.98, y + hy/length*step)))
                 # Even a forward-facing course must not overshoot a very
                 # close ship or leave the actual capture zone.
                 if enemy is not None and math.dist(projected, enemy) < math.dist((x, y), enemy):
                     return projected, "接战稳舵"
+                if (enemy is None and self.generic_center_route_active
+                        and (analysis.inside_capture_point or (
+                            not analysis.fallback_crossed_center and analysis.map_center_distance_km is not None
+                            and analysis.map_center_distance_km <= 5.0))):
+                    return projected, "中央水域稳舵搜索"
                 if (enemy is None and analysis.capture_zone_center_normalized is not None
                         and analysis.capture_zone_radius_normalized is not None
                         and math.dist(projected, analysis.capture_zone_center_normalized)
                         <= analysis.capture_zone_radius_normalized * .85):
                     return projected, "点内稳舵"
-        if self.strategy.get("pursue_enemies", False) and enemy is not None:
-            return enemy, "敌舰"
         enemy_allowed = bool(
             enemy is not None
             and enemy_bearing is not None
@@ -1259,6 +1398,47 @@ class BattleBot:
         full_speed = getattr(self.gamepad, "full_speed", None)
         if full_speed is not None:
             full_speed()
+
+    def _release_manual_steering(self):
+        release = getattr(self.gamepad, "release_steering", None)
+        if callable(release):
+            release()
+            self._sync_manual_helm()
+
+    def _drive_seed(self, now, map_speed):
+        """Prefer a recent HUD speed at a crawl, where map pixels quantize."""
+        unit = max(.1, float(self.strategy.get("qe_speed_scale", 5.22))) * 1.852 / 3600
+        vmax = self.qe_speed_knots * unit
+        source = None
+        if map_speed is not None and math.isfinite(map_speed) and 0 <= map_speed <= vmax * 1.35:
+            source = "minimap"
+        else:
+            map_speed = None
+        hud = self._cached_speed_knots
+        if (hud is not None and math.isfinite(hud) and 0 <= now - self._cached_speed_observed_at <= 4
+                and abs(hud) <= self.qe_speed_knots * 1.35
+                and (map_speed is None or map_speed < 5 * unit)):
+            map_speed, source = max(0., hud) * unit, "hud"
+        dispatch = getattr(self.gamepad, "last_dispatch", None)
+        notch = getattr(dispatch, "throttle_notch", None)
+        gear = notch / 4 if isinstance(notch, int) and 0 <= notch <= 4 else None
+        retention = 1 - abs(self.helm_model.actual) * (
+            1 - float(self.strategy.get("qe_turn_speed_retention", .76 if self.ship.get("type") == "BB" else .8)))
+        power = self.drive_observer.sample(self.drive_profile, now,
+                                           map_speed / vmax if map_speed is not None else None, gear, retention)
+        # Unknown speed at takeover: check clearance at full speed; do not log it as measured.
+        return (vmax if map_speed is None else map_speed), power, source or "unobserved_upper_bound"
+
+    def _sync_manual_helm(self):
+        state = getattr(self.gamepad, "steering_state", None)
+        if self.helm_model.held_rudder and callable(state):
+            order, changed_at = state()
+            if order != self.helm_model.order:
+                self.helm_model.command(order, changed_at)
+                self._last_applied_rudder = order
+                self._rudder_commanded_at = changed_at
+            return order
+        return None
 
     def _resynchronize_forward_controls(self):
         """Take deterministic forward/neutral-rudder ownership from the game."""
@@ -1342,7 +1522,7 @@ class BattleBot:
         *,
         safety_override: bool = False,
     ) -> float:
-        """Keep Q/E decisions long enough for a battleship's rudder to react."""
+        """Debounce ordinary reversals without delaying verified avoidance."""
         desired = max(-1.0, min(float(desired), 1.0))
 
         def direction(value):
@@ -1398,19 +1578,27 @@ class BattleBot:
             # older one-argument interface.
             image = self.vision.grab(self.hwnd)
         height, width = image.shape[:2]
-        analysis = BattleAnalysis(image=image, width=width, height=height)
-        classifier = getattr(self, "runtime_screen_classifier", self.vision.classify_screen)
-        state = classifier(image)
+        analysis = BattleAnalysis(image=image, width=width, height=height, frame_observed_at=observed_at)
+        if getattr(getattr(self.vision, "last_frame_quality", None), "reason", None) == "capture_stale":
+            # A frozen HUD is not another enemy fix, death vote or permission
+            # to move. The existing unknown-frame grace handles recovery.
+            self._contact_frame_at = None
+            self._ended_state_streak = 0
+            self.secondary_course.reset()
+            self.viewport_target_tracker.reset()
+            self.distance_filter.reset()
+            analysis.contact_scan = "capture_stale"
+            return analysis
+        classifier = getattr(self, "runtime_screen_classifier", None)
+        state = (classifier or self.vision.classify_screen)(image)
         # While a battle controller is active, the broad port detector is not
         # authoritative. A live HUD can resemble the port carousel when the
         # minimap/consumables are dense. Require a positive result surface to
         # end the battle so a false PORT frame can never launch ship selection.
-        battle_hud_detector = getattr(self.vision, "_has_battle_hud", None)
-        battle_hud_visible = bool(
-            callable(battle_hud_detector) and battle_hud_detector(image)
-        )
-        if state == ScreenState.PORT and battle_hud_visible:
-            state = ScreenState.BATTLE
+        if classifier is None and state == ScreenState.PORT:
+            battle_hud_detector = getattr(self.vision, "_has_battle_hud", None)
+            if callable(battle_hud_detector) and battle_hud_detector(image):
+                state = ScreenState.BATTLE
         raw_ended = state == ScreenState.RESULTS
         if raw_ended:
             self._ended_state_streak += 1
@@ -1422,6 +1610,7 @@ class BattleBot:
         # throttle/rudder telegraph is left untouched.
         analysis.ended = self._ended_state_streak >= 2
         analysis.in_battle = state == ScreenState.BATTLE
+        analysis.secondary_route_checked = bool(self.strategy.get("pursue_enemies", False))
         layout_reader = getattr(self.vision, "hud_layout", None)
         if analysis.in_battle and callable(layout_reader):
             try:
@@ -1430,6 +1619,9 @@ class BattleBot:
                 logger.debug("HUD 布局诊断暂不可用", exc_info=True)
 
         if not analysis.in_battle:
+            self._contact_frame_at = None
+            self.pose_gate.samples.clear()
+            self.arrow_heading_filter.miss()
             self._health_loss_tracker.reset()
             self._island_samples.clear()
             self.viewport_target_tracker.reset()
@@ -1473,16 +1665,31 @@ class BattleBot:
             minimap_enemies = []
             minimap_zones = []
             island_sample = None
+            if minimap is None:
+                self._contact_frame_at = None
+                self.pose_gate.samples.clear()
+                self.arrow_heading_filter.miss()
             if minimap is not None:
                 self._synchronize_minimap_geometry(minimap.shape)
+                shape, bounds, source = self._route_minimap_geometry
+                analysis.minimap_geometry = dict(epoch=self._map_epoch, shape=shape, bounds=bounds, source=source)
+                recorder = getattr(self, "_trajectory_recorder", None)
+                if recorder is not None:
+                    recorder.observe_minimap(minimap, self._map_epoch, self.tick)
+                if self._contact_frame_at is None or not 0 <= observed_at - self._contact_frame_at <= MAP_FIX_MAX_GAP:
+                    self.minimap_target_filter.reset()
+                self._contact_frame_at = observed_at
+                analysis.contact_scan = "observed"
                 minimap_enemies, torpedoes_seen = (
                     self.vision.analyze_minimap(minimap)
                 )
+                analysis.enemy_candidate_count = len(minimap_enemies)
                 island_outline_finder = getattr(
                     self.vision, "find_minimap_island_outlines", None
                 )
                 if island_outline_finder is not None and (
-                    not self._battle_map_islands or (self.tick > 0 and self.tick % 15 == 0)
+                    not self._battle_map_islands or self._navigation_blocked_released
+                    or (self.tick > 0 and self.tick % 15 == 0)
                 ):
                     detected_islands = island_outline_finder(minimap)
                     confirmed_islands = self._confirmed_island_layer(
@@ -1491,9 +1698,9 @@ class BattleBot:
                     )
                     if confirmed_islands:
                         first_template = not self._battle_map_islands
-                        self._battle_map_islands = list(extend_template(
-                            self._battle_map_islands, confirmed_islands
-                        ))
+                        self._battle_map_islands = list(confirmed_islands if
+                            self._navigation_blocked_released and getattr(self.vision, "minimap_bounds_source", None) == "grid"
+                            else extend_template(self._battle_map_islands, confirmed_islands))
                         if not self._static_map_source:
                             self._static_map_source = "minimap_fallback"
                         if first_template:
@@ -1510,6 +1717,7 @@ class BattleBot:
                     self._battle_map_islands or detected_islands
                 )
                 if len(minimap_enemies) > 16:
+                    analysis.contact_scan = "rejected_noise"
                     logger.warning(
                         "拒绝异常小地图检测: %s 个敌舰候选", len(minimap_enemies)
                     )
@@ -1541,21 +1749,15 @@ class BattleBot:
                     # the minimap.  At 30 knots the real per-frame displacement
                     # is tiny; this deliberately generous bound still permits
                     # delayed frames and short capture gaps.
-                    candidate_plausible = True
-                    if self._cached_player_pose_normalized is not None:
-                        elapsed = max(
-                            0.0,
-                            observed_at - float(self._cached_player_pose_at),
-                        )
-                        maximum_jump = min(0.12, 0.03 + elapsed * 0.003)
-                        candidate_plausible = (
-                            math.dist(
-                                candidate_normalized,
-                                self._cached_player_pose_normalized,
-                            )
-                            <= maximum_jump
-                        )
-                    if candidate_plausible:
+                    analysis.pose_source = self.pose_gate.update(
+                        candidate_normalized, observed_at, self._cached_player_pose_normalized,
+                        self._cached_player_pose_at, min(minimap.shape[:2]), self.map_span_km,
+                        max(.12, self.qe_speed_knots * 1.852/3600 * float(self.strategy.get("qe_speed_scale", 5.22)) * 1.6))
+                    if analysis.pose_source in ("fresh", "reacquired"):
+                        if analysis.pose_source == "reacquired":
+                            self.arrow_heading_filter.reset()
+                            self.map_motion = MapMotion()
+                            self.yaw_motion = YawMotion()
                         self._cached_player_pose_normalized = candidate_normalized
                         self._cached_player_heading = tuple(pose.heading)
                         self._cached_player_pose_at = observed_at
@@ -1579,7 +1781,14 @@ class BattleBot:
                         heading=self._cached_player_heading,
                     )
                     analysis.player_pose_cached = True
+                    analysis.pose_source = "cached"
+                if pose is None or analysis.player_pose_cached:
+                    self.arrow_heading_filter.miss()
+                    if analysis.pose_source != "rejected_jump":
+                        self.pose_gate.samples.clear()
                 player = None if pose is None else pose.position
+                if self._cached_player_pose_normalized is not None:
+                    analysis.pose_age_seconds = round(max(0., observed_at - self._cached_player_pose_at), 3)
                 analysis.player_position = player
                 if self._recovery_waiting_for_pose and not analysis.player_pose_cached:
                     self.route_planner.replan()
@@ -1593,15 +1802,27 @@ class BattleBot:
                     # turn it lags the bow and can make the controller add
                     # more rudder in the wrong direction.
                     if not analysis.player_pose_cached:
-                        self.map_motion.observe(analysis.minimap_player_normalized, observed_at, self.map_span_km)
-                    course_heading = self.arrow_heading_filter.update(pose.heading)
+                        position = analysis.minimap_player_normalized
+                        # Keep the battle's real path for the console radar;
+                        # only fresh samples, and only after visible movement,
+                        # so a jittering arrow does not thicken the line.
+                        if (not self._minimap_trail
+                                or math.dist(position, self._minimap_trail[-1]) >= .004):
+                            self._minimap_trail.append(position)
+                        self.map_motion.observe(analysis.minimap_player_normalized, observed_at, self.map_span_km,
+                                                pixel_span=min(minimap.shape[:2]))
+                        analysis.ground_course = self.map_motion.fresh_course(observed_at)
+                    course_heading = (self.arrow_heading_filter.heading if analysis.player_pose_cached
+                                      else self.arrow_heading_filter.update(pose.heading))
+                    analysis.heading_source = ("cached" if analysis.player_pose_cached else
+                                               "held_flip" if self.arrow_heading_filter.pending else "bow")
                     navigation_pose = (
                         pose
                         if course_heading is None
                         else replace(pose, heading=course_heading)
                     )
                     analysis.minimap_heading = tuple(navigation_pose.heading)
-                    if not analysis.player_pose_cached:
+                    if analysis.heading_source == "bow":
                         self.yaw_motion.observe(navigation_pose.heading, observed_at)
                     map_center = (
                         minimap.shape[1] / 2.0,
@@ -1717,6 +1938,15 @@ class BattleBot:
                             if find_nearest is not None
                             else self.vision.find_central_capture_zone(minimap)
                         )
+                    if (self._native_spawn_position is None and not analysis.player_pose_cached
+                            and max(abs(v-.5) for v in analysis.minimap_player_normalized) >= .12):
+                        self._native_spawn_position = analysis.minimap_player_normalized
+                    preferred = select_cap(self._battle_capture_zone_layout,
+                        analysis.minimap_player_normalized,
+                        self._native_spawn_position or analysis.minimap_player_normalized)
+                    if preferred and minimap_zones:
+                        detected_zone = min(minimap_zones, key=lambda z: math.dist(
+                            (z.center[0]/minimap.shape[1], z.center[1]/minimap.shape[0]), preferred["position"]))
                     if detected_zone is not None:
                         self.route_planner.observe_zone(
                             detected_zone,
@@ -1724,7 +1954,8 @@ class BattleBot:
                             # The point geometry is frozen for this match.
                             # Ownership can change visually, but must not make
                             # the route jump between circles every frame.
-                            allow_retarget=False,
+                            allow_retarget=bool(preferred and math.dist(
+                                analysis.minimap_player_normalized, preferred["position"]) <= .96*preferred["radius"]),
                         )
                     self._capture_zone = self.route_planner.zone
                     if self._capture_zone is not None:
@@ -1741,6 +1972,8 @@ class BattleBot:
                         analysis.capture_zone_label = getattr(
                             self._capture_zone, "label", ""
                         )
+                        analysis.confirmed_cap = any(math.dist(z["position"],
+                            analysis.capture_zone_center_normalized) < .02 for z in self._battle_capture_zone_layout)
                         capture_pixels = math.dist(
                             player, self._capture_zone.center
                         )
@@ -1757,6 +1990,13 @@ class BattleBot:
                             inside_zone=analysis.inside_capture_point,
                         )
                         route_target = route.target or self._capture_zone.center
+                        if analysis.confirmed_cap and analysis.inside_capture_point:
+                            # Keep making headway inside the circle instead of
+                            # turning back to a centre marker under the keel.
+                            ahead = tuple(player[i] + navigation_pose.heading[i] *
+                                          self._capture_zone.radius * .4 for i in (0, 1))
+                            if math.dist(ahead, self._capture_zone.center) < self._capture_zone.radius * .88:
+                                route_target = ahead
                         analysis.navigation_target_normalized = (
                             route_target[0] / max(minimap.shape[1], 1),
                             route_target[1] / max(minimap.shape[0], 1),
@@ -1777,10 +2017,11 @@ class BattleBot:
                         analysis.route_progress = route.progress
                         analysis.route_waypoint = route.waypoint_index
                         analysis.route_arrived = route.arrived
-                    if self.generic_center_route_active:
+                    if self.generic_center_route_active and not analysis.confirmed_cap:
                         self._apply_generic_objective(analysis)
                     elif (
                         self.opening_autopilot_active
+                        and not analysis.confirmed_cap
                         and self.opening_autopilot_target_normalized is not None
                     ):
                         analysis.navigation_target_normalized = (
@@ -1843,25 +2084,67 @@ class BattleBot:
                         island_risk.distance,
                         island_risk.avoidance_rudder,
                     )
+                if (pose is not None and course_heading is not None and analysis.heading_source == "bow" and self._battle_map_islands
+                        and getattr(self.vision, "minimap_bounds_source", None) == "grid"):
+                    analysis.coast_checked = True
+                    bow_distance = None if island_risk is None else island_risk.distance
+                    limit = .022
+                    if self.opening_autopilot_active:
+                        # A native route owns the helm for its whole leg. Bow
+                        # clearance alone never interrupts it: the ship swings
+                        # around spawn-side islands and passes close to land
+                        # while the game autopilot is healthy. A real grounding
+                        # shows up as persistent zero displacement in the
+                        # autopilot branch, which reverses before resuming.
+                        self._bow_near_streak = 0
+                        analysis.bow_near_shore = False
+                    else:
+                        self._bow_near_streak = 0
+                        analysis.bow_near_shore = (
+                            bow_distance is not None and bow_distance <= limit)
+                    if analysis.bow_near_shore or self._shore_reverse:
+                        analysis.stern_water = stern_has_water(minimap, navigation_pose, self._battle_map_islands)
                 if pose is not None:
+                    eligible_enemies = minimap_enemies
+                    pursue_enemies = analysis.secondary_route_checked
+                    w, h = minimap.shape[1], minimap.shape[0]
+                    reach = float(self.ship.get("secondary", {}).get("range", 11.4))
+                    def continuing_pass(point):
+                        normal = (point[0]/w, point[1]/h)
+                        return (pursue_enemies and self.secondary_course.side is not None
+                                and self.secondary_course.associated(normal, observed_at)
+                                and self._minimap_pixels_to_km(minimap, math.dist(point, player)) <= reach+1.)
+                    if self.generic_center_route_active:
+                        eligible_enemies = [point for point in minimap_enemies
+                            if continuing_pass(point) or (pursue_enemies and
+                                self._minimap_pixels_to_km(minimap, math.dist(point, player)) <= reach+3.)
+                            or fallback_contact_allowed(
+                                self.vision.relative_bearing(navigation_pose, point),
+                                analysis.map_center_bearing, analysis.map_center_distance_km,
+                                crossed_center=analysis.fallback_crossed_center)]
+                    bearing_limit = .46 if self.generic_center_route_active else (1.0 if pursue_enemies else .55)
+                    if pursue_enemies:
+                        eligible_enemies = [p for p in eligible_enemies if continuing_pass(p) or
+                                            abs(self.vision.relative_bearing(navigation_pose,p)) <= 70/180]
+                        bearing_limit = 125/180
                     navigation_enemy = select_forward_navigation_enemy(
                         self.vision,
                         navigation_pose,
-                        minimap_enemies,
-                        max_abs_bearing=1.0 if self.strategy.get("pursue_enemies", False) else 0.55,
+                        eligible_enemies,
+                        max_abs_bearing=bearing_limit,
                     )
-                    if self.strategy.get("pursue_enemies", False):
+                    if pursue_enemies:
                         width, height = minimap.shape[1], minimap.shape[0]
                         preferred = navigation_enemy[0] if navigation_enemy else None
                         locked = self.navigation_target_lock.update(
-                            [(p[0] / width, p[1] / height) for p in minimap_enemies],
+                            [(p[0] / width, p[1] / height) for p in eligible_enemies],
                             (preferred[0] / width, preferred[1] / height) if preferred else None,
                             observed_at,
                         )
                         navigation_enemy = select_forward_navigation_enemy(
                             self.vision, navigation_pose,
                             [(locked[0] * width, locked[1] * height)] if locked else [],
-                            max_abs_bearing=1.0,
+                            max_abs_bearing=bearing_limit,
                         )
                     if navigation_enemy is not None:
                         selected_enemy, minimap_pixels, enemy_bearing = (
@@ -1883,6 +2166,23 @@ class BattleBot:
                             selected_enemy[0] / max(minimap.shape[1], 1),
                             selected_enemy[1] / max(minimap.shape[0], 1),
                         )
+                        if (pursue_enemies and analysis.coast_checked and not analysis.bow_near_shore
+                                and analysis.contact_scan == "observed" and not analysis.navigation_blocked):
+                            position = analysis.minimap_player_normalized
+                            cap = next(((z["position"],z["radius"]) for z in self._battle_capture_zone_layout
+                                        if math.dist(position,z["position"]) <= z["radius"]*.96), None)
+                            analysis.secondary_course = self.secondary_course.plan(
+                                player=position, heading=analysis.minimap_heading,
+                                enemy=analysis.nearest_enemy_normalized, reach=reach, span=self.map_span_km,
+                                now=observed_at, cap=cap, preferred_side=self.movement.preferred_side,
+                                objective=analysis.navigation_target_normalized,
+                                follow_detour=analysis.navigation_source == "minimap_island_waypoint",
+                                turn_lead_km=self.qe_rudder_shift_seconds * (
+                                    self.map_motion.fresh_speed(observed_at) or
+                                    self.qe_speed_knots*1.852/3600*float(self.strategy.get("qe_speed_scale",5.22))),
+                                allowed=lambda goal: self.secondary_course.clear_leg(
+                                    self._battle_map_islands, position, goal,
+                                    max(.015,self.qe_safety_clearance_km/self.map_span_km)))
                 kinematic_planner = getattr(
                     self.vision,
                     "plan_kinematic_rudder",
@@ -1892,19 +2192,47 @@ class BattleBot:
                     kinematic_planner is not None
                     and pose is not None
                     and course_heading is not None
-                    and self._battle_map_islands
+                    and not analysis.player_pose_cached
+                    and not self.opening_autopilot_active
+                    and (self._battle_map_islands or self.generic_center_route_active)
                 ):
                     target_normalized, target_kind = (
                         self._kinematic_target_normalized(analysis)
                     )
                     if target_normalized is not None:
                         pixel_target = (target_normalized[0] * minimap.shape[1], target_normalized[1] * minimap.shape[0])
-                        if self.strategy.get("pursue_enemies", False):
+                        if self._battle_map_islands and self.strategy.get("pursue_enemies", False) and not analysis.secondary_course:
                             pixel_target = self.engagement_route_planner.waypoint(
                                 minimap.shape, navigation_pose.position, pixel_target, self._battle_map_islands,
                                 clearance_ratio=self.qe_safety_clearance_km / self.map_span_km,
                             )
-                            analysis.navigation_blocked = pixel_target is None
+                            if pixel_target is None and self.generic_center_route_active:
+                                objective = analysis.navigation_target_normalized
+                                if objective is not None:
+                                    pixel_target = self.island_route_planner.waypoint(
+                                        minimap.shape, navigation_pose.position,
+                                        (objective[0] * minimap.shape[1], objective[1] * minimap.shape[0]),
+                                        self._battle_map_islands,
+                                    )
+                                    if pixel_target is not None:
+                                        target_kind = "敌方目标无通路，沿中央航路推进"
+                            analysis.navigation_blocked = analysis.navigation_blocked or pixel_target is None
+                        self._sync_manual_helm()
+                        held_options = {}
+                        forecast_speed = self.map_motion.fresh_speed(observed_at)
+                        if self.helm_model.held_rudder:
+                            distance = analysis.minimap_distance_km
+                            close = distance is not None and distance <= (
+                                11.0 if self.movement._contact_slowdown else 10.0
+                            )
+                            held_options = {"held_steering": True, "throttle_fraction":
+                                            analysis.secondary_course.throttle if analysis.secondary_course else
+                                            .25 if analysis.confirmed_cap and analysis.inside_capture_point else
+                                            .5 if close and not analysis.secondary_route_checked else 1.0}
+                            if self.drive_profile is not None:
+                                forecast_speed, power, source = self._drive_seed(observed_at, forecast_speed)
+                                analysis.drive_power_estimate, analysis.drive_seed_source = power, source
+                                held_options.update(drive_profile=self.drive_profile, initial_power=power)
                         kinematic_plan = kinematic_planner(
                             minimap.shape,
                             navigation_pose,
@@ -1919,10 +2247,11 @@ class BattleBot:
                             preferred_side=self.movement.preferred_side,
                             map_span_km=self.map_span_km,
                             speed_scale=float(self.strategy.get("qe_speed_scale", 5.22)),
-                            observed_speed_km_s=self.map_motion.fresh_speed(observed_at),
+                            observed_speed_km_s=forecast_speed,
                             turn_speed_retention=float(self.strategy.get("qe_turn_speed_retention", 0.76 if self.ship.get("type") == "BB" else 0.80)),
                             initial_yaw_rate=self.yaw_motion.fresh_rate(observed_at),
                             yaw_response_seconds=float(self.strategy.get("qe_yaw_response_seconds", 4.0)),
+                            **held_options,
                         ) if pixel_target is not None else None
                         if kinematic_plan is not None:
                             analysis.kinematic_rudder = kinematic_plan.rudder
@@ -1933,6 +2262,10 @@ class BattleBot:
                             analysis.kinematic_collision_time_seconds = (
                                 kinematic_plan.collision_time_seconds
                             )
+                            if (analysis.coast_checked and analysis.kinematic_all_paths_blocked
+                                    and analysis.kinematic_collision_time_seconds is not None
+                                    and analysis.kinematic_collision_time_seconds <= 30.):
+                                analysis.navigation_blocked = True
                             analysis.kinematic_clearance_km = (
                                 kinematic_plan.minimum_clearance_km
                             )
@@ -1999,7 +2332,7 @@ class BattleBot:
                 )
                 self._island_avoidance_until = observed_at + island_commit
             elif observed_at < self._island_avoidance_until:
-                # A battleship reacts several seconds after Q/E input. Keep
+                # A battleship reacts several seconds after helm input. Keep
                 # the chosen escape turn through intermittent vision gaps so
                 # route steering cannot immediately cancel it.
                 analysis.island_distance = (
@@ -2107,10 +2440,19 @@ class BattleBot:
             or observed_at - self._health_observed_at <= 8.0
         )
         speed_reader = getattr(self.vision, "read_speed_knots", None)
+        # In manual fallback, a fresh multi-frame displacement supplies the
+        # cruising speed without an extra synchronous OCR pass on the helm
+        # path. Do not replace low-speed/stall evidence with quantized pixels.
+        map_speed = self.map_motion.fresh_speed(observed_at)
+        speed_scale = max(0.1, float(self.strategy.get("qe_speed_scale", 5.22)))
+        map_knots = map_speed / (speed_scale * 1.852 / 3600.0) if map_speed is not None else None
+        use_map_speed = (analysis.in_battle and self.generic_center_route_active
+                         and self.helm_model.held_rudder and not analysis.player_pose_cached
+                         and map_knots is not None and 5.0 <= map_knots <= self.qe_speed_knots * 1.35)
         # Expensive frames can take several seconds. A tick-count cadence
         # let the four-second cache expire before its next scheduled read.
         # Refresh on elapsed capture time, keeping the freshness bound intact.
-        if (analysis.in_battle and speed_reader is not None
+        if (analysis.in_battle and not use_map_speed and speed_reader is not None
                 and observed_at - self._last_speed_ocr_attempt_at >= 2.0):
             self._last_speed_ocr_attempt_at = observed_at
             try:
@@ -2128,6 +2470,11 @@ class BattleBot:
             if observed_at - self._cached_speed_observed_at <= 4.0
             else None
         )
+        if use_map_speed:
+            analysis.speed_knots = map_knots
+            analysis.speed_source = "minimap_displacement"
+        elif analysis.speed_knots is not None:
+            analysis.speed_source = "hud_ocr"
         analysis.reload_ready = self._cached_reload
         analysis.movement_verified = self.movement_verified
 
@@ -2398,8 +2745,8 @@ class BattleBot:
         analysis = self.analyze()
         self.last_analysis = analysis
         if analysis.health_recognized and analysis.health <= 0.0:
-            # The ship is already destroyed. Do not release, reassert or alter
-            # any control: simply observe until a genuine result page appears.
+            # Only release an automation-held key; do not issue new commands.
+            self._release_manual_steering()
             self.last_movement_command = None
             self.last_movement_reason = "舰船生命值为0，停止下发指令并等待结算画面"
             self._last_movement_mode = "awaiting_results"
@@ -2442,7 +2789,8 @@ class BattleBot:
         return "combat"
 
     def mark_manual_pause(self):
-        """Expose an already-observed keyboard/Web pause without input."""
+        """Expose a pause and release only any automation-held rudder key."""
+        self._release_manual_steering()
         if hasattr(self, "_torpedo_acquisition_samples"):
             self._finish_torpedo_acquisition(None, "intervention", time.monotonic())
             self._torpedo_acquisition_samples.clear()
@@ -2545,8 +2893,144 @@ class BattleBot:
             logger.warning("[自动脱困] %s", reason)
         self._last_movement_mode = mode
 
+    def _guard_coast(self, analysis, now):
+        """Bow clearance is a stop decision, independent of a left/right vote."""
+        fresh = analysis.coast_checked and not analysis.player_pose_cached
+        if self._shore_reverse:
+            if not fresh or not analysis.stern_water:
+                self.stuck_recovery.reverse_until = now
+            cmd = self.stuck_recovery.update(now, None, 0.)
+            if cmd is not None:
+                self._apply_recovery(cmd, now)
+            if self.stuck_recovery.reverse_until is None:
+                self._shore_reverse = False
+            return True
+        if not self._shore_hold and not (fresh and analysis.bow_near_shore):
+            return False
+        if self.intervention.poll(self.gamepad, time.monotonic()):
+            self.mark_manual_pause()
+            return True
+        if not self._shore_hold:
+            if self.opening_autopilot_active:
+                self.request_autopilot_retry("船头逼近已确认岸线，停车移交本地驾驶", synchronize_forward=False)
+            # Do not trust the cached gear or pulse FULL ahead at the coast.
+            brake = getattr(self.gamepad, "brake_at_shore", None)
+            if brake is not None:
+                brake()
+            else:
+                self.gamepad.set_movement(0., 0.)
+            self._record_applied_helm(0., time.monotonic())
+            self.feedback.reset()
+            self.stuck_recovery.cancel()
+            self._shore_hold = True
+            self._shore_hold_since = now
+            self.last_movement_command = None
+            self.last_movement_reason = "船头贴岸，停车；确认船尾水域后才允许短倒船"
+            self._last_movement_mode = "shore_brake"
+            logger.warning(self.last_movement_reason)
+        if not fresh or analysis.bow_near_shore:
+            self._shore_clear_frames = 0
+        else:
+            self._shore_clear_frames += 1
+            if self._shore_clear_frames >= 2:
+                self._shore_hold = False
+                self._shore_clear_frames = 0
+                self.island_route_planner.reset()
+                self.engagement_route_planner.reset()
+                return False
+        if (fresh and analysis.bow_near_shore and analysis.stern_water
+                and analysis.speed_knots is not None and abs(analysis.speed_knots) <= 2.
+                and now - self._shore_hold_since >= 2. and now >= self.stuck_recovery.cooldown_until):
+            self._shore_reverse = True
+            self._apply_recovery(self.stuck_recovery.begin_reverse(now, seconds=6.), now)
+        return True
+
+    def _recheck_delayed_helm(self, analysis):
+        """An expensive OCR tick may keep its plan, but not its old input proof."""
+        stamp = analysis.frame_observed_at
+        if stamp is None:
+            return True
+        now = time.monotonic()
+        analysis.steering_frame_age_ms = round(max(0., now - stamp) * 1000, 1)
+        if getattr(getattr(self.vision, "last_frame_quality", None), "reason", None) == "capture_stale":
+            return False
+        if 0 <= now - stamp <= 2.5:
+            return True
+        if not 0 <= now - stamp <= 10. or analysis.player_pose_cached:
+            return False
+        try:
+            fresh = self.vision.grab(self.hwnd)
+            if fresh.shape[:2] != (analysis.height, analysis.width):
+                return False
+            fix = read_helm_fix(self.vision, fresh, analysis.minimap_geometry, self._battle_map_islands)
+            if fix is None or analysis.minimap_player_normalized is None or analysis.minimap_heading is None:
+                return False
+            raw = self.vision.classify_screen(fresh)
+            # Only the unambiguous measured HUD may skip full scene OCR.
+            # Any competing page evidence still uses the normal classifier.
+            clear_hud = (raw == ScreenState.BATTLE
+                         and getattr(self.vision, "has_measured_battle_hud", lambda _: False)(fresh)
+                         and not self.vision.has_port_button_candidate(fresh)
+                         and not self.vision._is_port_ship_bar(fresh)
+                         and not self.vision._has_loading_start_action(fresh))
+            if not clear_hud:
+                resolve = getattr(self, "runtime_screen_classifier", None)
+                if (resolve(fresh) if resolve else raw) != ScreenState.BATTLE:
+                    return False
+            live_hp = self.vision.read_health_fraction(fresh, getattr(self.distance_reader, "backend", None))
+            if live_hp is None or not 0 < live_hp <= 1:
+                return False
+            point = fix.point
+            if fix.bow_near_shore:
+                if time.monotonic() - now <= 2.5:
+                    self._brake_on_new_coast(analysis)
+                return False
+            # A substantial turn, cap crossing or lost contact calls for a new
+            # plan rather than replaying the previous A/D or FULL instruction.
+            if math.dist(point, analysis.minimap_player_normalized) > .018:
+                return False
+            norm = math.hypot(*fix.heading) * math.hypot(*analysis.minimap_heading)
+            dot = sum(a*b for a, b in zip(fix.heading, analysis.minimap_heading))
+            if not norm > .25 or not dot / norm >= math.cos(math.radians(15)):
+                return False
+            if analysis.confirmed_cap and analysis.capture_zone_center_normalized and analysis.capture_zone_radius_normalized:
+                inside = math.dist(point, analysis.capture_zone_center_normalized) <= analysis.capture_zone_radius_normalized
+                if inside != analysis.inside_capture_point:
+                    return False
+            if analysis.secondary_course is not None:
+                h, w = fix.minimap.shape[:2]
+                enemies, _ = self.vision.analyze_minimap(fix.minimap)
+                contact = analysis.nearest_enemy_normalized
+                if contact is None or sum(math.dist((x/w, y/h), contact) <= .025 for x, y in enemies) != 1:
+                    return False
+            return time.monotonic() - now <= 2.5
+        except Exception:
+            logger.debug("旧舵令复核失败，等待下一张战斗画面", exc_info=True)
+            return False
+
+    def _brake_on_new_coast(self, analysis):
+        # A native route keeps the helm even when a fresh frame sees the bow
+        # close to land; only persistent zero displacement may reverse it.
+        if getattr(self, "opening_autopilot_active", False):
+            return
+        # No fresh speed or stern proof: allow a brake, never a reverse.
+        self._guard_coast(replace(analysis, coast_checked=True, player_pose_cached=False,
+                                  bow_near_shore=True, stern_water=False, speed_knots=None), time.monotonic())
+
+    def _torpedo_navigation_veto(self, frame, analysis):
+        if not analysis.coast_checked:
+            return None
+        fix = read_helm_fix(self.vision, frame, analysis.minimap_geometry, self._battle_map_islands)
+        if fix is None or not self._torpedo_frame_fresh():
+            return "coast_fix_unavailable"
+        if fix.bow_near_shore:
+            self._brake_on_new_coast(analysis)
+            return "shore_brake"
+        return None
+
     def _execute_rules(self, analysis: BattleAnalysis, now: float):
-        if self.intervention.poll(self.gamepad, now):
+        if (self.intervention.poll(self.gamepad, now)
+                or getattr(self.intervention, "resume_scene_pending", False) is True):
             # Freeze command generation only. Do not release rudder or change
             # the latched engine telegraph: the ship keeps executing the last
             # accepted command while the player interacts.
@@ -2575,6 +3059,9 @@ class BattleBot:
         if not self._execute_survival_consumables(analysis, now):
             return
 
+        if self._guard_coast(analysis, now):
+            return
+
         # A torpedo attack is independent from rudder ownership: it may be
         # performed while the game's native autopilot is steering. The action
         # itself remains gated by live OCR distance, green launcher arc and a
@@ -2584,10 +3071,13 @@ class BattleBot:
         if self._acquire_torpedo_target(analysis, now):
             return
         torpedo_started = time.monotonic()
+        receipt_only = getattr(self, "_torpedo_receipt", None) is not None
         self._try_torpedo_attack(analysis, now)
+        if self._shore_hold:
+            return
         if getattr(self.intervention, "command_generation_paused", lambda: False)():
             return
-        if time.monotonic() - torpedo_started > .5:
+        if not receipt_only and time.monotonic() - torpedo_started > .5:
             # Aiming changes the camera and may take several fresh frames.
             # Keep the current helm until the next tick rebuilds navigation;
             # never issue a new turn using the pre-aim viewport and map sample.
@@ -2606,8 +3096,26 @@ class BattleBot:
                 return
 
         if self.opening_autopilot_active:
-            # Native navigation owns terrain avoidance. Neither a Hough cap,
-            # a predicted collision nor arrival at a guessed waypoint may cancel it.
+            if self._autopilot_reverse_until is not None:
+                if now < self._autopilot_reverse_until:
+                    self.gamepad.reverse_escape()
+                    self.last_movement_command = None
+                    self.last_movement_reason = (
+                        "自动航行卡住，倒车脱困中；完成后交小地图闭环驾驶"
+                    )
+                    self._last_movement_mode = "autopilot_reverse"
+                    return
+                self._autopilot_reverse_until = None
+                # The reverse already cancelled the game's own route. Do not
+                # pulse W here; that would drive forward into the same coast
+                # before closed-loop steering has a fresh plan.
+                self.request_autopilot_retry(
+                    "倒车脱困完成，交小地图闭环驾驶",
+                    synchronize_forward=False,
+                )
+                return
+            # Only the end of the native leg may hand the helm over; raw
+            # circle guesses and planned bends may not.
             if self._native_autopilot_started_at is None:
                 self._native_autopilot_started_at = now
             route_age = max(0.0, now - self._native_autopilot_started_at)
@@ -2620,45 +3128,44 @@ class BattleBot:
                     "自动驾驶文字持续消失且舰船持续低速，小地图驾驶接管"
                 )
                 return
+            # Close contact or a confirmed cap may slow the ship to the half
+            # telegraph, but never to STOP and never by touching the rudder.
+            # The native route keeps steering.
+            slow_down = False
             position = analysis.minimap_player_normalized
-            if (self._native_spawn_position is None and not analysis.player_pose_cached
-                    and position is not None and max(abs(v - .5) for v in position) >= .12):
-                self._native_spawn_position = position
-            # Freeze our starting side: enemy detections and changing headings
-            # must never redefine which half of the map belongs to the enemy.
-            enemy_half = False
-            if self._native_spawn_position is not None and position is not None:
-                axis = max(range(2), key=lambda i: abs(self._native_spawn_position[i] - .5))
-                direction = 1 if self._native_spawn_position[axis] < .5 else -1
-                enemy_half = (position[axis] - .5) * direction >= .03
-            distance = analysis.minimap_distance_km
-            contact_limit = float(self.ship.get("secondary", {}).get("range", 11.4)) + 2.0
-            contact = bool(
-                (enemy_half or (distance is not None and 0 < distance <= 10.0))
-                and not analysis.player_pose_cached
-                and analysis.minimap_player_normalized is not None
-                and analysis.nearest_enemy_normalized is not None
-                and analysis.minimap_target_bearing is not None
-                and distance is not None and 0 < distance <= contact_limit
-            )
-            previous = getattr(self, "_native_contact_last", None)
-            if previous is None or now - previous[0] > 3.0 or now <= previous[0] or (
-                contact and previous[1] is not None
-                and math.dist(previous[1], analysis.nearest_enemy_normalized) > 0.03
-            ):
-                self._pursuit_contact_samples.clear()
-            self._native_contact_last = (now, analysis.nearest_enemy_normalized)
-            self._pursuit_contact_samples.append(contact)
-            contact_ready = len(self._pursuit_contact_samples) == 3 and all(self._pursuit_contact_samples)
-            if contact_ready and route_age >= float(self.strategy.get("opening_autopilot_minimum_seconds", 35.0)):
-                if distance <= 10.0:
-                    if self.intervention.poll(self.gamepad, time.monotonic()):
-                        self.mark_manual_pause()
-                        return
-                    throttle_only = getattr(self.gamepad, "set_throttle", None)
-                    if throttle_only is not None:
-                        throttle_only(0.5)
-                        self.movement._contact_slowdown = True
+            if not analysis.player_pose_cached and position is not None:
+                distance = analysis.minimap_distance_km
+                contact = (
+                    distance is not None and 0 < distance <= 10.0
+                    and analysis.nearest_enemy_normalized is not None
+                    and analysis.minimap_target_bearing is not None
+                    and abs(analysis.minimap_target_bearing) <= 125/180
+                )
+                previous = getattr(self, "_native_contact_last", None)
+                if previous is None or now - previous[0] > 3.0 or now <= previous[0] or (
+                    contact and previous[1] is not None
+                    and math.dist(previous[1], analysis.nearest_enemy_normalized) > 0.03
+                ):
+                    self._pursuit_contact_samples.clear()
+                self._native_contact_last = (now, analysis.nearest_enemy_normalized)
+                self._pursuit_contact_samples.append(contact)
+                contact_ready = (
+                    len(self._pursuit_contact_samples) == 3
+                    and all(self._pursuit_contact_samples)
+                    and route_age >= float(self.strategy.get(
+                        "opening_autopilot_minimum_seconds", 35.0)))
+                inside_cap = any(
+                    math.dist(position, zone["position"]) <= zone["radius"] * .96
+                    for zone in self._battle_capture_zone_layout)
+                slow_down = contact_ready or inside_cap
+            if slow_down and not self._native_slow:
+                throttle_only = getattr(self.gamepad, "set_throttle", None)
+                if throttle_only is not None:
+                    throttle_only(0.5)  # half speed: never STOP or reverse
+                    self._native_slow = True
+                    self.movement._contact_slowdown = True
+            # A waypoint, a nearby red marker or a cap boundary is not a helm handoff.
+            # While native navigation owns the helm, observe without W/S/A/D.
             stalled = self.native_route_watchdog.stalled(
                 now, analysis.minimap_player_normalized, analysis.speed_knots,
                 cached=analysis.player_pose_cached,
@@ -2672,29 +3179,44 @@ class BattleBot:
                 elif now - self._autopilot_stall_since >= max(4.0, float(
                         self.strategy.get("autopilot_stall_takeover_seconds", 10.0))):
                     # The green autopilot indicator can stay visible while the
-                    # ship is pinned against terrain or the game stopped the
-                    # route.  Waiting forever forfeits the whole battle.
-                    self.request_autopilot_retry(
-                        "原生自动航行持续无位移，切换小地图闭环驾驶接管"
+                    # ship is pinned against terrain.  Back clear instead of
+                    # taking the helm: manual throttle cancels the game's own
+                    # route, so the waypoint is re-set once the reverse ends.
+                    stalled_for = now - self._autopilot_stall_since
+                    self._autopilot_stall_since = None
+                    self._autopilot_reverse_until = now + max(3.0, min(12.0, float(
+                        self.strategy.get("autopilot_reverse_escape_seconds", 6.0))))
+                    self.gamepad.reverse_escape()
+                    self.feedback.reset()
+                    self.last_movement_command = None
+                    self.last_movement_reason = (
+                        "自动航行长时间无位移，倒车脱困后交小地图闭环驾驶"
+                    )
+                    self._last_movement_mode = "autopilot_reverse"
+                    logger.warning(
+                        "自动航行确认卡住 %.0f 秒（速度 %s 节），倒车 %.0f 秒脱困，"
+                        "之后交小地图闭环驾驶",
+                        stalled_for,
+                        analysis.speed_knots,
+                        self._autopilot_reverse_until - now,
                     )
                     return
                 self.last_movement_command = None
                 self.last_movement_reason = (
-                    "原生自动航行暂时无位移，倒计时后切换闭环驾驶"
+                    "原生自动航行暂时无位移，持续卡住将倒车脱困"
                 )
                 self._last_movement_mode = "autopilot_route"
                 return
             self._autopilot_stall_since = None
             self.last_movement_command = None
-            self.last_movement_reason = "游戏自动航行中；等待确认接敌后仅调速，禁止Q/E、避山及脱困接管"
-            if self.movement._contact_slowdown:
-                self.last_movement_reason = "接敌已减至二挡，保持原生自动航线；禁止Q/E及脱困接管"
+            self.last_movement_reason = "游戏自动航行中；接敌与占领圈均不改变原生航线（禁止A/D）"
             self._last_movement_mode = "autopilot_route"
             return
 
         if analysis.in_battle and (
             analysis.player_pose_cached or analysis.player_position is None
         ):
+            self._release_manual_steering()
             # Cached pixels are not movement evidence. Stop the recovery clock
             # so a capture outage cannot manufacture a stuck-ship diagnosis.
             self.stuck_recovery.cancel()
@@ -2711,7 +3233,7 @@ class BattleBot:
                 self._record_applied_helm(0.0, time.monotonic())
                 self.last_movement_reason = "船位丢失，回中减速等待可靠定位"
             else:
-                self.last_movement_reason = "船位暂用缓存，暂停新转舵和脱困判断"
+                self.last_movement_reason = "船位暂用缓存，释放模拟舵键，等待重新定位"
             self.last_movement_command = None
             return
 
@@ -2720,55 +3242,24 @@ class BattleBot:
             if self.intervention.poll(self.gamepad, time.monotonic()):
                 self.mark_manual_pause()
                 return
-            now_blocked = now
-            if self._navigation_blocked_released:
-                # This battle already discarded the suspect static layer.
-                # Keep planning every frame instead of parking in ten-second
-                # cycles if the remaining planner still reports no path.
-                pass
-            else:
-                if self._navigation_blocked_since is None:
-                    self._navigation_blocked_since = now_blocked
-                blocked_for = now_blocked - self._navigation_blocked_since
-                fallback_after = max(4.0, float(
-                    self.strategy.get("navigation_blocked_fallback_seconds", 10.0)
-                ))
-                if blocked_for >= fallback_after:
-                    # A frozen or mis-scaled island layer can report every path
-                    # blocked while the ship sits in open water. Parking forever
-                    # forfeits the whole match, so stop trusting that layer for
-                    # the rest of this battle and hand control to the generic
-                    # objective. Live island-risk detection and the stuck-recovery
-                    # low-speed check still protect the hull.
-                    had_layer = bool(self._battle_map_islands)
-                    self._battle_map_islands = []
-                    self.island_route_planner.reset()
-                    self.engagement_route_planner.reset()
-                    self.enable_generic_center_route(
-                        "连续 %.0f 秒无可通航路线；停用本局可疑山体层，改用通用驾驶"
-                        % blocked_for
-                    )
-                    logger.warning(
-                        "连续 %.0f 秒未找到可通航路线；%s并改用通用驾驶",
-                        blocked_for,
-                        "已停用本局山体层，" if had_layer else "",
-                    )
-                    self._navigation_blocked_since = None
-                    self._navigation_blocked_released = True
-                    # Fall through to the ordinary planner on this frame. The
-                    # next frame rebuilds navigation without the discarded
-                    # layer and will not park again in this battle.
-                else:
-                    self.gamepad.set_movement(0.0, 0.0)
-                    self._record_applied_helm(0.0, time.monotonic())
-                    self.stuck_recovery.cancel()
-                    self.feedback.reset()
-                    self.last_movement_command = None
-                    self.last_movement_reason = (
-                        "未找到连续可通航路线，停车等待地形确认，禁止穿岛直行"
-                    )
-                    self._last_movement_mode = "navigation_blocked"
-                    return
+            if self._navigation_blocked_since is None:
+                self._navigation_blocked_since = now
+            elif now - self._navigation_blocked_since >= max(4., float(
+                    self.strategy.get("navigation_blocked_fallback_seconds", 10.))):
+                self._navigation_blocked_since = now
+                self._navigation_blocked_released = True
+                self._island_layer_candidates.clear()
+                self.island_route_planner.reset()
+                self.engagement_route_planner.reset()
+                logger.warning("航段持续不通；保留已知岸线并重新采样，不放行直航")
+            self.gamepad.set_movement(0., 0.)
+            self._record_applied_helm(0., time.monotonic())
+            self.stuck_recovery.cancel()
+            self.feedback.reset()
+            self.last_movement_command = None
+            self.last_movement_reason = "未找到连续可通航路线，停车等待地形确认，禁止穿岛直行"
+            self._last_movement_mode = "navigation_blocked"
+            return
         else:
             self._navigation_blocked_since = None
             self._navigation_blocked_released = False
@@ -2782,12 +3273,15 @@ class BattleBot:
                 target_distance_km=None,
                 minimap_distance=analysis.minimap_distance,
                 minimap_distance_km=analysis.minimap_distance_km,
-                minimap_target_bearing=analysis.minimap_target_bearing,
+                minimap_target_bearing=(None if analysis.secondary_route_checked and not analysis.secondary_course
+                                       else analysis.minimap_target_bearing),
+                secondary_course=analysis.secondary_course,
                 map_center_bearing=analysis.map_center_bearing,
                 map_center_distance_km=analysis.map_center_distance_km,
                 capture_point_bearing=analysis.capture_point_bearing,
                 capture_point_distance_km=analysis.capture_point_distance_km,
                 inside_capture_point=analysis.inside_capture_point,
+                confirmed_cap=analysis.confirmed_cap,
                 route_phase=analysis.route_phase,
                 route_arrived=analysis.route_arrived,
                 enemy_count=enemy_count,
@@ -2804,8 +3298,16 @@ class BattleBot:
                 ),
                 kinematic_clearance_km=analysis.kinematic_clearance_km,
                 kinematic_target=analysis.kinematic_target,
+                generic_fallback=self.generic_center_route_active,
+                crossed_center=analysis.fallback_crossed_center,
+                yaw_rate=self.yaw_motion.fresh_rate(now),
             )
         )
+        if not self._recheck_delayed_helm(analysis):
+            if not self._shore_hold:
+                self.last_movement_command = None
+                self.last_movement_reason = "战斗画面或航向已变，放弃旧舵令并重新规划"
+            return
         safety_override = command.mode in {
             MovementMode.AVOID_ISLAND,
             MovementMode.EVADE,
@@ -2818,6 +3320,7 @@ class BattleBot:
             and abs(yaw_rate) >= math.radians(0.5)
             and command.rudder * yaw_rate < 0
         )
+        self._sync_manual_helm()
         previous_helm_state = (
             self._last_applied_rudder, self._rudder_commanded_at,
             self._rudder_release_until,
@@ -2879,7 +3382,8 @@ class BattleBot:
         self.gamepad.set_movement(command.throttle, command.rudder)
         (self._last_applied_rudder, self._rudder_commanded_at,
          self._rudder_release_until) = planned_helm_state
-        self.helm_model.command(command.rudder, time.monotonic())
+        if self._sync_manual_helm() is None:
+            self.helm_model.command(command.rudder, time.monotonic())
         if (
             command.throttle >= 0.95
             and not self.movement_verified
@@ -3240,6 +3744,8 @@ class BattleBot:
         angle. Any real viewport marker immediately hands control back to the
         normal target/OCR/green-arc/white-lead firing gates.
         """
+        if not self._torpedo_enabled():
+            return False
         if not hasattr(self, "_torpedo_acquisition_samples"):
             self._reset_torpedo_acquisition()
         if (analysis.visible_target or analysis.target_viewport_point is not None
@@ -3253,8 +3759,7 @@ class BattleBot:
         minimum = max(.15, float(self.strategy.get("torpedo_min_distance_km", .25)))
         contact, player = analysis.nearest_enemy_normalized, analysis.minimap_player_normalized
         distance = analysis.minimap_distance_km
-        eligible = bool(self.strategy.get("auto_torpedo", True)
-            and self.strategy.get("torpedo_camera_acquisition", True)
+        eligible = bool(self.strategy.get("torpedo_camera_acquisition", True)
             and analysis.in_battle and not analysis.ended
             and not getattr(self, "_torpedo_restore_pending", False)
             and not analysis.player_pose_cached and player is not None and contact is not None
@@ -3302,6 +3807,10 @@ class BattleBot:
                 self._finish_torpedo_acquisition(getattr(self, "_torpedo_observed_frame", None),
                     getattr(self, "_torpedo_frame_reject_reason", None) or "capture_failed", now)
                 return False
+            veto = self._torpedo_navigation_veto(frame, analysis)
+            if veto:
+                self._finish_torpedo_acquisition(frame, veto, now)
+                return True
             if self.vision.find_enemies_in_viewport(frame):
                 self._finish_torpedo_acquisition(frame, "viewport_target_visible", now)
                 # This tick's earlier empty viewport is obsolete, even though
@@ -3361,6 +3870,10 @@ class BattleBot:
             return True
         return self.intervention.command_generation_paused()
 
+    def _torpedo_enabled(self):
+        return (self.strategy.get("auto_torpedo", True)
+                and self.ship.get("slot_three_role") != "manual_secondary")
+
     def _torpedo_frame(self, size=None):
         """Capture anew and reject menus, sunk ships and resized clients."""
         self._torpedo_frame_reject_reason = "intervention"
@@ -3375,6 +3888,9 @@ class BattleBot:
         frame = self.vision.grab(self.hwnd, allow_stale=True)
         self._torpedo_frame_captured_at = time.monotonic()
         self._torpedo_observed_frame = frame
+        if getattr(getattr(self.vision, "last_frame_quality", None), "reason", None) == "capture_stale":
+            self._torpedo_frame_reject_reason = "capture_stale"
+            return None
         height, width = frame.shape[:2]
         if size is not None and (width, height) != size:
             self._torpedo_frame_reject_reason = "capture_size_changed"
@@ -3516,11 +4032,61 @@ class BattleBot:
             logger.debug("恢复主炮尚未确认，下次新鲜战斗画面再试", exc_info=True)
         return False
 
+    def _read_torpedo_receipt(self, frame, prefire):
+        """Read the selected slot only; no target search, aiming or input."""
+        backend = getattr(self.distance_reader, "backend", None)
+        try:
+            current = inspect_torpedo_hud(frame, frame, None, backend)
+            if (current.weapon_is_torpedo is True and current.selected
+                    and (current.cooldown_seconds or 0) > 0):
+                return current.cooldown_seconds
+            return confirm_torpedo_reload(frame, prefire, backend)
+        except Exception:
+            logger.debug("鱼雷装填回执不可读，保留未确认状态", exc_info=True)
+            return None
+
+    def _poll_torpedo_receipt(self, analysis):
+        """At most one read per new combat tick; the helm can keep working."""
+        pending = self._torpedo_receipt
+        stamp = analysis.frame_observed_at
+        now = time.monotonic()
+        if self._torpedo_paused():
+            return
+        reason = None
+        if now >= pending.deadline:
+            reason = "reload_feedback_timeout"
+        elif ((analysis.width, analysis.height) != pending.size or not analysis.in_battle
+              or analysis.ended or not analysis.health_recognized or analysis.health is None
+              or not (0 < analysis.health <= 1)):
+            reason = "receipt_scene_changed"
+        elif (stamp is None or stamp <= pending.last_frame_at
+              or getattr(getattr(self.vision, "last_frame_quality", None), "reason", None) == "capture_stale"):
+            return
+        else:
+            cooldown = self._read_torpedo_receipt(analysis.image, pending.prefire)
+            confirmed = (cooldown or 0) > 0
+            self._record_torpedo_frame(analysis.image, "after", fired=True, confirmed=confirmed,
+                                       cooldown=cooldown, deferred=True)
+            if confirmed:
+                self.events.publish("torpedo.launch_confirmed", cooldown_seconds=cooldown)
+            elif pending.remaining > 1:
+                self._torpedo_receipt = replace(pending, last_frame_at=stamp, remaining=pending.remaining - 1)
+                return
+            else:
+                reason = "reload_feedback_missing"
+        if reason:
+            self.events.publish("torpedo.launch_unconfirmed", reason=reason)
+            self._last_torpedo_attempt = now  # no immediate retry of an uncertain click
+        self._torpedo_receipt = None
+
     def _try_torpedo_attack(self, analysis: BattleAnalysis, now: float):
+        if getattr(self, "_torpedo_receipt", None) is not None:
+            self._poll_torpedo_receipt(analysis)
+            return
         if getattr(self, "_torpedo_restore_pending", False):
             self._restore_torpedo_guns()
             return
-        if not self.strategy.get("auto_torpedo", True):
+        if not self._torpedo_enabled():
             return
         torpedo_config = self.ship.get("torpedo", {})
         maximum = min(6.0, max(.3, float(self.strategy.get("torpedo_close_distance_km", 6.0))))
@@ -3607,6 +4173,10 @@ class BattleBot:
                         analysis, getattr(self, "_torpedo_frame_reject_reason", None)
                         or "battle_frame_unconfirmed")
                     return
+                veto = self._torpedo_navigation_veto(before, analysis)
+                if veto:
+                    self._record_torpedo_preparation_skip(before, analysis, veto)
+                    return
                 capability = detect_torpedo_weapon(before, backend)
                 if capability is not True:
                     self._record_torpedo_preparation_skip(before, analysis, cancel_reason, weapon=capability)
@@ -3623,6 +4193,13 @@ class BattleBot:
             record(before, "before", target=target, distance_km=distance)
             cancel_reason = "intervention"
             if self._torpedo_paused():
+                return
+            if not self._torpedo_frame_fresh():
+                self._record_torpedo_preparation_skip(before, analysis, "recognition_frame_stale")
+                return
+            rect = get_client_rect(self.hwnd)
+            if (rect["width"], rect["height"]) != size:
+                self._record_torpedo_preparation_skip(before, analysis, "client_size_changed")
                 return
             self._torpedo_restore_pending = True
             cancel_reason = "selection_failed"
@@ -3657,6 +4234,10 @@ class BattleBot:
                 last_frame = frame
                 if frame is None:
                     cancel_reason = getattr(self, "_torpedo_frame_reject_reason", None) or cancel_reason
+                    return
+                veto = self._torpedo_navigation_veto(frame, analysis)
+                if veto:
+                    cancel_reason = veto
                     return
                 cancel_reason = "target_lost_or_changed"
                 observed = self._torpedo_target(frame, target, analysis, minimum, maximum)
@@ -3735,14 +4316,8 @@ class BattleBot:
                         after = self._torpedo_frame(size)
                         last_frame = after
                         if after is not None:
-                            confirmation = inspect_torpedo_hud(after, before, target, backend)
-                            confirmed = (confirmation.weapon_is_torpedo is True
-                                         and confirmation.selected
-                                         and (confirmation.cooldown_seconds or 0) > 0)
-                            cooldown = confirmation.cooldown_seconds
-                            if not confirmed:
-                                cooldown = confirm_torpedo_reload(after, status, backend)
-                                confirmed = cooldown is not None and cooldown > 0
+                            cooldown = self._read_torpedo_receipt(after, status)
+                            confirmed = (cooldown or 0) > 0
                             record(
                                 after, "after", fired=True, confirmed=confirmed,
                                 cooldown=cooldown,
@@ -3750,7 +4325,13 @@ class BattleBot:
                             if confirmed:
                                 self.events.publish("torpedo.launch_confirmed", cooldown_seconds=cooldown)
                             else:
+                                self._torpedo_receipt = PendingLaunchReceipt(
+                                    status, size, self._torpedo_frame_captured_at, time.monotonic() + 18.)
                                 logger.info("鱼雷发射输入已派发，装填反馈未确认；等待下次 HUD 复核")
+                        else:
+                            self.events.publish("torpedo.launch_unconfirmed",
+                                                reason=self._torpedo_frame_reject_reason or "receipt_frame_missing")
+                            self._last_torpedo_attempt = time.monotonic()
                         return
                     previous_aligned = status
                     time.sleep(.18)
@@ -3836,7 +4417,9 @@ class BattleBot:
             if not fired and getattr(self, "_torpedo_restore_pending", False):
                 self.events.publish("torpedo.aim_cancelled", reason=cancel_reason,
                                     target_distance_km=distance)
-            if getattr(self, "_torpedo_restore_pending", False):
+            if (getattr(self, "_torpedo_restore_pending", False)
+                    and getattr(self, "_torpedo_receipt", None) is None
+                    and cancel_reason not in {"shore_brake", "coast_fix_unavailable"}):
                 self._restore_torpedo_guns()
             flush_records()
             flush_health = getattr(self, "_flush_health_transition_evidence", None)
@@ -3845,20 +4428,26 @@ class BattleBot:
 
     def _finish_tick(self, analysis: BattleAnalysis):
         command = self.last_movement_command
+        native_rudder = self._sync_manual_helm()
         if self.opening_autopilot_active:
             analysis.autopilot_enabled = True
             analysis.autopilot_confirmed = self._native_autopilot_confirmed
             analysis.rudder_indicator = "autopilot"
-        elif command is not None and abs(float(command.rudder)) >= 0.1:
-            analysis.rudder_indicator = "Q" if command.rudder < 0 else "E"
+        elif native_rudder:
+            analysis.rudder_indicator = "A" if native_rudder < 0 else "D"
+        elif native_rudder is None and command is not None and abs(float(command.rudder)) >= 0.1:
+            analysis.rudder_indicator = "left" if command.rudder < 0 else "right"
         else:
             analysis.rudder_indicator = "neutral"
         dispatch = getattr(self.gamepad, "last_dispatch", None)
         recovering = self.current_movement_mode.startswith("recovery:")
-        applied_throttle = (getattr(dispatch, "throttle", None) if recovering else
+        coast_braking = self._shore_hold and not self._shore_reverse
+        applied_throttle = (0. if coast_braking else getattr(dispatch, "throttle", None) if recovering else
                             (None if command is None else command.throttle))
         applied_rudder = (getattr(dispatch, "rudder", None) if recovering else
                           (None if command is None else command.rudder))
+        if native_rudder is not None and not self.opening_autopilot_active:
+            applied_rudder = native_rudder
         self.events.publish(
             "battle.tick",
             tick=self.tick,
@@ -3889,6 +4478,10 @@ class BattleBot:
             minimap_distance=analysis.minimap_distance,
             capture_point_distance_km=analysis.capture_point_distance_km,
             inside_capture_point=analysis.inside_capture_point,
+            confirmed_cap=analysis.confirmed_cap,
+            bow_near_shore=analysis.bow_near_shore,
+            stern_water=analysis.stern_water,
+            coast_checked=analysis.coast_checked,
             route_phase=analysis.route_phase,
             route_progress=analysis.route_progress,
             route_waypoint=analysis.route_waypoint,
@@ -3901,9 +4494,24 @@ class BattleBot:
             selected_enemy=analysis.nearest_enemy_normalized,
             steering_target=self._kinematic_target_normalized(analysis)[0],
             steering_target_kind=analysis.kinematic_target,
+            secondary_angle_deg=analysis.secondary_course.angle_deg if analysis.secondary_course else None,
+            enemy_bow_angle_deg=(abs(analysis.minimap_target_bearing)*180.
+                                 if analysis.minimap_target_bearing is not None else None),
             minimap_target_bearing=analysis.minimap_target_bearing,
             speed_knots=analysis.speed_knots,
+            speed_source=analysis.speed_source,
+            drive_power_estimate=analysis.drive_power_estimate,
+            drive_seed_source=analysis.drive_seed_source,
+            steering_frame_age_ms=analysis.steering_frame_age_ms,
+            yaw_rate_rad_s=self.yaw_motion.fresh_rate(time.monotonic()),
             minimap_islands=analysis.minimap_islands,
+            map_geometry=analysis.minimap_geometry,
+            island_layer_state="confirmed" if self._battle_map_islands else "candidate" if analysis.minimap_islands else "unknown",
+            static_map_source=self._static_map_source,
+            contact_scan=analysis.contact_scan, minimap_contacts=analysis.minimap_contacts,
+            enemy_candidate_count=analysis.enemy_candidate_count, pose_age_seconds=analysis.pose_age_seconds,
+            pose_source=analysis.pose_source, heading_source=analysis.heading_source,
+            ground_course=analysis.ground_course, observed_at=analysis.frame_observed_at,
             player_pose_cached=analysis.player_pose_cached,
             autopilot_enabled=analysis.autopilot_enabled,
             autopilot_confirmed=analysis.autopilot_confirmed,
@@ -4008,9 +4616,10 @@ class BattleBot:
         """Close runtime resources, optionally releasing game controls.
 
         ``release_input=False`` is reserved for a destroyed game HWND.  It
-        avoids sending key-up events into whichever application owns focus
-        after the game has closed while still flushing OCR/event resources.
+        avoids new telegraph input after the game closes. A leased steering
+        key is always released without taking focus.
         """
+        self._release_manual_steering()
         if release_input:
             self.gamepad.stop()
         self.events.publish("runtime.stopped", tick=self.tick)

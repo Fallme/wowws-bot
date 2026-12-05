@@ -60,6 +60,7 @@ def policy(monkeypatch):
     instance.hwnd = 1
     instance._last_torpedo_attempt = instance._last_torpedo_release = instance.last_torpedo = 0.0
     instance._torpedo_restore_pending = False
+    instance._shore_reverse = instance._shore_hold = False
     instance._torpedo_trace = None
     instance._record_torpedo_frame = Mock()
     instance._check_survival_frame = Mock(return_value=True)
@@ -215,10 +216,14 @@ def test_invalid_fresh_frame_cancels_without_restore_keys(policy, reason):
         policy.rect.side_effect = lambda _: {"left": 40, "top": 30, "height": 600,
                                              "width": next_value(1000, 1020)}
     run(policy)
-    policy.bot.gamepad.torpedo.assert_called_once()
+    if reason == "client_size":
+        policy.bot.gamepad.torpedo.assert_not_called()
+        assert not policy.bot._torpedo_restore_pending
+    else:
+        policy.bot.gamepad.torpedo.assert_called_once()
+        assert policy.bot._torpedo_restore_pending
     policy.bot.gamepad.fire_torpedo.assert_not_called()
     policy.bot.gamepad.main_gun.assert_not_called()
-    assert policy.bot._torpedo_restore_pending
 
 
 def test_user_pause_after_selection_stops_aim_fire_and_restore(policy):
@@ -365,7 +370,8 @@ def test_after_shot_results_frame_cannot_confirm_launch_or_receive_restore_key(p
     assert policy.bot._torpedo_restore_pending
     assert policy.inspect.call_count == 2
     published = [call.args[0] for call in policy.bot.events.publish.call_args_list]
-    assert published == ["torpedo.launch_attempt"]
+    assert published == ["torpedo.launch_attempt", "torpedo.launch_unconfirmed"]
+    assert policy.bot.events.publish.call_args.kwargs["reason"] == "battle_frame_unconfirmed"
 
 
 def test_window_resize_at_final_firing_boundary_cancels_launch(policy):

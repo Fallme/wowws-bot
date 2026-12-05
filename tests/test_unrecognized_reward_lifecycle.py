@@ -43,7 +43,7 @@ def test_one_unrecognized_settlement_reports_empty_rewards_and_completes_in_port
     assert exit_code == 0
     assert len(unrecognized) == 1
     assert unrecognized[0]["current_round"] == unrecognized[0]["rewards_round"] == 1
-    assert unrecognized[0]["completed_rounds"] == 0
+    assert unrecognized[0]["completed_rounds"] == 1
     assert unrecognized[0]["last_rewards"] == {}
     assert unrecognized[0]["last_outcome"] == "victory"
     assert len(completed) == 1 and completed[0]["completed_rounds"] == 1
@@ -62,7 +62,7 @@ def test_two_unrecognized_settlements_requeue_once_and_count_each_round_once():
     assert exit_code == 0
     assert [item["current_round"] for item in unrecognized] == [1, 2]
     assert [item["rewards_round"] for item in unrecognized] == [1, 2]
-    assert [item["completed_rounds"] for item in unrecognized] == [0, 1]
+    assert [item["completed_rounds"] for item in unrecognized] == [1, 2]
     assert all(item["last_rewards"] == {} for item in unrecognized)
     assert len(completed) == 1 and completed[0]["completed_rounds"] == 2
     assert battle.call_count == collect.call_count == 2

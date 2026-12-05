@@ -15,21 +15,31 @@ def _grid_axis(positions, extent, required=7, *, allow_inset=False):
         else:
             clusters[-1].append(value)
     lines = np.array([np.mean(group) for group in clusters])
+    if len(lines) < required:
+        return None
+    cells = np.arange(1, 11)
+    grid = np.arange(11)
     best = None
     for end in lines[lines >= extent * (.35 if allow_inset else .93)]:
-        for other in lines:
-            for cells in range(1, 11):
-                step = (end - other) / cells
-                if not extent * .018 <= step <= extent * .098 or end - 10 * step < 0:
-                    continue
-                expected = end - np.arange(11) * step
-                errors = np.min(abs(lines[:, None] - expected[None, :]), axis=0)
-                matched = errors < max(1.7, step * .035)
-                if matched.sum() < required or not np.any(matched[8:]):
-                    continue
-                score = (int(matched.sum()), -float(errors[matched].mean()))
-                if best is None or score > best[0]:
-                    best = (score, end - 10 * step, end)
+        steps = ((end - lines[:, None]) / cells).ravel()
+        steps = steps[(steps >= extent*.018) & (steps <= extent*.098) & (10*steps <= end)]
+        if not len(steps):
+            continue
+        # Score all equal-spacing hypotheses together. Nearest distance on a
+        # sorted axis only needs the two neighbours, not another all-lines scan.
+        expected = end - steps[:, None]*grid
+        right = lines.searchsorted(expected)
+        errors = np.minimum(abs(lines[np.maximum(right-1, 0)]-expected),
+                            abs(lines[np.minimum(right, len(lines)-1)]-expected))
+        matched = errors < np.maximum(1.7, steps[:, None]*.035)
+        count = matched.sum(axis=1)
+        valid = (count >= required) & matched[:, 8:].any(axis=1)
+        if valid.any():
+            choices = np.flatnonzero(valid & (count == count[valid].max()))
+            i = choices[np.argmin((errors[choices] * matched[choices]).sum(axis=1))]
+            score = (int(count[i]), -float(errors[i, matched[i]].mean()))
+            if best is None or score > best[0]:
+                best = (score, end - 10*steps[i], end)
     return None if best is None else best[1:]
 
 

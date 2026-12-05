@@ -21,6 +21,7 @@ def camera(monkeypatch):
     instance.map_span_km = 50
     instance.hwnd = 7
     instance._torpedo_restore_pending = False
+    instance._shore_reverse = instance._shore_hold = False
     # Camera-search tests do not build the survival/consumable state that the
     # newer _torpedo_frame hook expects; that integration has dedicated tests.
     instance._check_survival_frame = None

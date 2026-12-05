@@ -34,6 +34,19 @@ class PausedLimits:
         return False
 
 
+def test_continue_already_read_by_another_poll_still_requests_scene_recheck():
+    reporter = RecordingReporter()
+    intervention = SimpleNamespace(poll=lambda _controller: False, latched=False,
+                                   resume_scene_pending=True)
+    bot = SimpleNamespace(hwnd=1234, gamepad=SimpleNamespace(), intervention=intervention)
+    with patch("main.restore_game_foreground_after_pause", return_value=True) as restore:
+        gate = wait_for_web_resume(PausedLimits([False, False]), reporter, bot)
+    assert gate.resumed
+    assert not intervention.resume_scene_pending
+    assert bot._port_recheck_required
+    restore.assert_called_once_with(bot, "网页点击继续")
+
+
 def test_missing_game_window_during_pause_remains_recoverable():
     reporter = RecordingReporter()
     controller = SimpleNamespace(commands=[])

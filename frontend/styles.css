@@ -160,3 +160,45 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
   .app-shell{height:auto;min-height:100dvh;overflow:visible}
   .command-grid{min-height:0}
 }
+.system-chip.preparing .pulse{background:var(--accent);animation:chipPulse 1.1s ease-in-out infinite}
+.system-chip.preparing strong{color:var(--accent)}
+@keyframes chipPulse{0%,100%{opacity:1;box-shadow:0 0 10px var(--accent)}50%{opacity:.3;box-shadow:none}}
+.prep-report{display:flex;align-items:center;gap:.65em;padding:6px 12px;font:11px/1.5 system-ui;color:inherit;border-bottom:1px solid currentColor}
+.prep-report[hidden]{display:none}.prep-report span{min-width:0;overflow-wrap:anywhere}
+.prep-report i{flex:none;width:.68em;height:.68em;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%;color:var(--accent);animation:prepSweep 1.3s linear infinite}
+.prep-report small{margin-left:auto;flex:none;font-variant-numeric:tabular-nums}
+.prep-report.quiet i,.system-chip.no-report .pulse{animation:none;box-shadow:none;background:transparent;border:1px solid currentColor}
+@keyframes prepSweep{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.prep-report i,.system-chip.preparing .pulse{animation:none}}
+
+/* 高对比度战术小地图：更暗的海面、更亮的海岸线与航迹。 */
+.route-visual{
+  background:
+    repeating-linear-gradient(90deg,transparent 0 20px,#5b8b9426 20px 21px),
+    repeating-linear-gradient(transparent 0 20px,#5b8b9426 20px 21px),
+    radial-gradient(circle,#0b2026,#03090c 78%);
+  border-color:#3d6f7b;
+}
+.radar-trail{position:absolute;inset:0;z-index:1;width:100%;height:100%;pointer-events:none;overflow:visible}
+.radar-trail polyline{
+  fill:none;stroke:#8ef0dd;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;
+  opacity:.92;vector-effect:non-scaling-stroke;filter:drop-shadow(0 0 2px #8ef0dd99);
+}
+.route-visual.has-live-minimap .radar-trail{display:none}
+.radar-island{
+  background:linear-gradient(135deg,#9da383f2,#4b5a4df2);
+  border:1px solid #daddb2b8;
+  box-shadow:inset 0 0 10px #0a1013,0 0 7px #c8cf9a55;
+  opacity:.96;
+}
+.radar-zone{border-width:2px;background:#cfd9dc1f;color:#f4f8f9}
+.radar-zone.hostile{border-color:#ff7b6e;background:#e06d6130;color:#ffb8b0;box-shadow:0 0 12px #e06d61aa}
+.radar-zone.friendly{border-color:#66e3b3;background:#54c79b2c;color:#b4f7da;box-shadow:0 0 10px #54c79b66}
+.radar-zone.neutral{border-color:#e6ecee;background:#e6ecee1f;color:#ffffff}
+.radar-contact{font-size:11px;color:#ff7b6e;text-shadow:0 0 4px #000,0 0 9px #e06d61,0 0 14px #e06d61}
+.map-track{height:3px;background:linear-gradient(90deg,#ffd27a99,#ffcf6e);box-shadow:0 0 8px #eeb54b88}
+.map-center-marker{color:#8fdce1cc}
+.capture-zone-marker{border-color:#7fe3b8;background:#54c79b26;box-shadow:0 0 12px #54c79b77}
+.ship-marker{width:22px;height:26px;color:#f2fdff;filter:drop-shadow(0 0 7px #9ff6ff)}
+.route-node.goal{color:#ffd27a;border-color:#b98d45;background:#1a1207e6;font-weight:700}
+.enemy-marker{font-size:13px;text-shadow:0 0 3px #000,0 0 9px #ff5d4f}

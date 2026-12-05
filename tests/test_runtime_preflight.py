@@ -31,6 +31,7 @@ from core.vision import CaptureZone, PlayerPose
 
 
 def mock_tactical_grid(_image):
+    _image[95:905,395:1205] = (100, 85, 25)  # verified water within the synthetic grid
     # These lifecycle tests stub all visual recognition. Supply the same
     # verified grid explicitly rather than treating their blank frames as M.
     return TacticalMapGeometry((1000, 1600),
@@ -301,6 +302,21 @@ def test_automatic_results_preflight_accepts_a_legitimately_static_frame(tmp_pat
     assert status.valid
     assert controller.stop_calls == 1
     assert bot.vision.allow_stale_requests == [True]
+
+
+def test_automatic_preflight_uses_live_battle_instead_of_stale_port(tmp_path):
+    controller = FakeController()
+    bot = SimpleNamespace(hwnd=1, gamepad=controller, vision=FakeVision())
+    store = CalibrationStore(tmp_path / "input_calibration.json")
+    with (
+        patch("main.ensure_game_window_foreground", return_value=True),
+        patch("main.time.sleep"),
+        patch("main.classify_battle_continuity_screen", return_value=ScreenState.BATTLE),
+    ):
+        status = automatic_input_preflight(bot, "World of Warships", (0, 0, 2560, 1600),
+                                           ScreenState.PORT, store=store)
+    assert status.valid
+    assert controller.stop_calls == 0
 
 
 def test_automatic_battle_preflight_preserves_existing_ship_controls(tmp_path):
@@ -1427,23 +1443,37 @@ def test_tactical_map_text_is_positive_evidence_for_open_overlay():
     assert tactical_map_is_open(bot, image)
 
 
-def test_opening_waypoint_is_near_center_on_enemy_side():
+def test_opening_waypoint_mirrors_spawn_onto_enemy_side():
     target = opening_autopilot_target((0.22, 0.89))
 
-    assert target[0] == pytest.approx(0.599, abs=0.01)
-    assert target[1] == pytest.approx(0.362, abs=0.01)
-    assert math.dist(target, (0.5, 0.5)) == pytest.approx(0.17)
+    # Point-symmetric image of own spawn: (1-x, 1-y).
+    assert target[0] == pytest.approx(0.78, abs=0.01)
+    assert target[1] == pytest.approx(0.11, abs=0.01)
+    assert math.dist(target, (0.5, 0.5)) == pytest.approx(0.480, abs=0.005)
+    assert target[1] < 0.5 and target[0] > 0.5  # enemy half
 
     retries = [
         opening_autopilot_target((0.22, 0.89), attempt_index=index)
         for index in range(3)
     ]
     assert len(set(retries)) == 3
+    # Failed attempts pull back toward centre, still on the enemy side.
     assert [round(math.dist(point, (0.5, 0.5)), 3) for point in retries] == [
-        0.17,
-        0.203,
-        0.233,
+        0.480,
+        0.298,
+        0.163,
     ]
+    assert all(point[1] < 0.5 for point in retries)
+    for point in retries:
+        assert 0.08 <= point[0] <= 0.92 and 0.08 <= point[1] <= 0.92
+
+
+def test_opening_waypoint_clamps_top_bottom_spawns():
+    bottom = opening_autopilot_target((0.5, 0.92))
+    top = opening_autopilot_target((0.5, 0.08))
+
+    assert bottom == pytest.approx((0.5, 0.08))
+    assert top == pytest.approx((0.5, 0.92))
 
 
 def test_interrupted_tactical_map_is_closed_once_before_battle_resume():
@@ -1622,10 +1652,10 @@ def test_opening_autopilot_crosses_center_not_unstable_capture_circle():
     assert events[:2] == ["toggle", "toggle"]
     assert "第1次" in events[2]
     assert len(clicks) == 1
-    # Capture-circle OCR is telemetry only. The first target already crosses
-    # the centre on the spawn-to-centre ray; later retries advance farther
-    # into the enemy half.
-    assert 920 < clicks[0][0] <= 970
+    # Capture-circle OCR is telemetry only. The first waypoint is the spawn
+    # point mirrored across map centre, so it lands well beyond the centre on
+    # the enemy side; retries fall back toward the centre.
+    assert 970 < clicks[0][0] <= 1100
 
 
 def test_opening_autopilot_captures_and_freezes_five_tactical_map_frames():

@@ -16,6 +16,7 @@ from main import configure_opening_autopilot, opening_autopilot_target, tactical
 
 def grid_frame(shape, corners):
     frame = np.full((*shape, 3), 65, dtype=np.uint8)
+    cv2.fillConvexPoly(frame, np.asarray(corners, np.int32), (90,75,30))
     transform = cv2.getPerspectiveTransform(
         np.float32([[0, 0], [1, 0], [1, 1], [0, 1]]), np.float32(corners),
     )

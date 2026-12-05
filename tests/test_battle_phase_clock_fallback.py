@@ -205,3 +205,30 @@ def test_autopilot_clock_timeout_clears_waiting_flag(monkeypatch):
     assert main.configure_opening_autopilot(bot) is False
     assert bot._autopilot_waiting_for_start is False
     assert bot._opening_autopilot_attempted is False
+
+
+def test_clock_fallback_refuses_a_verified_port_page(monkeypatch):
+    monkeypatch.setattr(main, "recovery_escape_hint", lambda *args: None)
+    bot = _fallback_bot()
+    bot.vision.has_port_button_candidate = lambda image: True
+    monkeypatch.setattr(
+        main, "port_battle_action_point", lambda image, backend: (10, 10)
+    )
+    frame = np.zeros((90, 160, 3), np.uint8)
+
+    assert main.battle_phase_clock_fallback_ready(bot, frame) == (
+        False,
+        "port_battle_action_visible",
+    )
+
+
+def test_clock_fallback_still_accepts_a_battle_frame(monkeypatch):
+    monkeypatch.setattr(main, "recovery_escape_hint", lambda *args: None)
+    bot = _fallback_bot()
+    bot.vision.has_port_button_candidate = lambda image: True
+    monkeypatch.setattr(
+        main, "port_battle_action_point", lambda image, backend: None
+    )
+    frame = np.zeros((90, 160, 3), np.uint8)
+
+    assert main.battle_phase_clock_fallback_ready(bot, frame)[0] is True

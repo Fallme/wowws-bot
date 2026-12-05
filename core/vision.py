@@ -14,6 +14,7 @@ from core.terrain import exclude_player_land, repair_overlay_gaps
 from core.minimap_geometry import minimap_grid_bounds
 from core.hud_layout import detect_hud_layout
 from core import perf
+from strategy.ship_dynamics import DriveProfile
 from core.tactical_geometry import detect_tactical_map_geometry
 
 import cv2
@@ -65,7 +66,7 @@ class IslandRisk:
 
 @dataclass(frozen=True)
 class KinematicSteeringPlan:
-    """Best Q/E order after simulating the ship's delayed turning arc."""
+    """Best helm order after simulating the ship's delayed turning arc."""
 
     rudder: float
     avoidance_required: bool
@@ -919,8 +920,12 @@ class Vision:
         speed_response_seconds: float = 12.0,
         initial_yaw_rate: float | None = None,
         yaw_response_seconds: float = 0.0,
+        held_steering: bool = False,
+        throttle_fraction: float = 1.0,
+        drive_profile: DriveProfile | None = None,
+        initial_power: float | None = None,
     ):
-        """Choose a Q/E notch by comparing physically plausible future paths.
+        """Choose a helm order by comparing physically plausible future paths.
 
         Map span and movement compression are explicit. Each order is simulated
         with a bounded rudder slew and a circular full-rudder turn.  Terrain
@@ -935,11 +940,12 @@ class Vision:
         numbers = (*pose.position, *pose.heading, *target, speed_knots,
                    rudder_shift_seconds, turning_radius_km, horizon_seconds,
                    safety_clearance_km, initial_rudder, map_span_km, speed_scale,
-                   turn_speed_retention, speed_response_seconds, yaw_response_seconds)
+                   turn_speed_retention, speed_response_seconds, yaw_response_seconds,
+                   throttle_fraction)
         if not all(math.isfinite(float(value)) for value in numbers):
             return None
         if any(value is not None and not math.isfinite(float(value))
-               for value in (observed_speed_km_s, initial_yaw_rate)):
+               for value in (observed_speed_km_s, initial_yaw_rate, initial_power)):
             return None
         if not (0 <= pose.position[0] < width and 0 <= pose.position[1] < height):
             return None
@@ -951,12 +957,41 @@ class Vision:
         scale = float(min(width, height))
         pixels_per_km = max(scale / max(1.0, float(map_span_km)), 1e-6)
         speed_km_s = max(1.0, float(speed_knots)) * 1.852 / 3600.0 * max(0.1, speed_scale)
-        speed_pixels_s = speed_km_s * pixels_per_km
+        full_speed_km_s = speed_km_s
+        throttle_fraction = max(0., min(float(throttle_fraction), 1.))
+        if held_steering:
+            speed_km_s *= throttle_fraction
+        # A reduced telegraph does not instantly reduce travel per step.
+        speed_pixels_s = full_speed_km_s * pixels_per_km
         shift_seconds = max(1.0, float(rudder_shift_seconds))
         turn_radius = max(0.25, float(turning_radius_km))
         horizon = max(30.0, min(float(horizon_seconds), 240.0))
         clearance_limit = max(0.15, min(float(safety_clearance_km), 1.5))
         turn_speed_retention = max(0.0, min(float(turn_speed_retention), 1.0))
+        # The port radius is the full-power, settled full-rudder radius.
+        # Approximate the broader low-speed arc and a gradual increase above
+        # 18 kn; normalize to the advertised radius at sustained full power.
+        def radius_factor(knots):
+            return 1.0 + .35 * (max(0.0, 18.0 - knots) / 18.0) ** 2 + .018 * max(0.0, knots - 18.0)
+
+        reference_factor = radius_factor(float(speed_knots) * turn_speed_retention)
+
+        def radius_at(speed):
+            if not held_steering:
+                return turn_radius
+            return turn_radius * radius_factor(speed / full_speed_km_s * speed_knots) / reference_factor
+
+        def yaw_tau_at(speed):
+            if drive_profile is None:
+                return yaw_response_seconds
+            # First-order turn response: less flow past the hull, slower yaw
+            # response. Baseline is per-ship at cruising speed, not a key delay.
+            return yaw_response_seconds / max(.55, min(1.25, speed / full_speed_km_s))
+
+        start_speed = (speed_km_s if observed_speed_km_s is None else
+                       max(0., min(observed_speed_km_s, full_speed_km_s * 1.5)))
+        start_yaw = (max(-1., min(1., initial_rudder)) * start_speed / radius_at(start_speed) if initial_yaw_rate is None
+                     else max(-.26, min(.26, initial_yaw_rate)))
 
         terrain = np.zeros((height, width), dtype=np.uint8)
         island_outlines = exclude_player_land(
@@ -1002,7 +1037,10 @@ class Vision:
         )
         initial_helm = max(-1.0, min(float(initial_rudder), 1.0))
         side = 1 if preferred_side >= 0 else -1
-        candidates = (0.0, 0.5 * side, -0.5 * side, 1.0 * side, -1.0 * side)
+        if held_steering:
+            candidates = (0.0, float(side), float(-side))
+        else:
+            candidates = (0.0, 0.5 * side, -0.5 * side, float(side), float(-side))
         results = []
 
         for candidate in candidates:
@@ -1010,35 +1048,59 @@ class Vision:
             y = start_y
             heading_angle = math.atan2(heading_y, heading_x)
             effective_rudder = initial_helm
-            current_speed = (speed_km_s if observed_speed_km_s is None else
-                             max(0.0, min(observed_speed_km_s, speed_km_s * 1.5)))
-            yaw_rate = (initial_helm * current_speed / turn_radius if initial_yaw_rate is None
-                        else max(-0.26, min(float(initial_yaw_rate), 0.26)))
+            current_speed = start_speed
+            power = min(1., (start_speed / full_speed_km_s) ** 3) if initial_power is None else max(0., min(1., initial_power))
+            yaw_rate = start_yaw
             clearances = []
             future_clearances = []
             collision_time = None
             physical_collision = False
             elapsed = 0.0
+            release = False
+            started_toward_target = False
+            nearest_km = initial_distance_km
+            swept_angle = 0.0
             while elapsed < horizon:
                 step = min(1.0, 0.5 / max(speed_pixels_s * 1.5, 1e-6), horizon - elapsed)
+                if held_steering and candidate and not release:
+                    relative = math.atan2(target_y - y, target_x - x) - heading_angle
+                    relative = math.atan2(math.sin(relative), math.cos(relative))
+                    remaining_turn = relative * candidate
+                    # Estimate how far the bow will still rotate while the
+                    # rudder recentres and the ship's yaw inertia dissipates.
+                    coast_angle = (max(0.0, yaw_rate * candidate) * yaw_tau_at(current_speed)
+                                   + max(0.0, effective_rudder * candidate) ** 2
+                                   * shift_seconds * current_speed / (2.0 * radius_at(current_speed)))
+                    started_toward_target |= remaining_turn > 0.0
+                    if (elapsed >= 2.0 and started_toward_target
+                            and remaining_turn <= max(.08, min(coast_angle, .65))):
+                        release = True
                 maximum_change = step / shift_seconds
                 helm_delta = max(
                     -maximum_change,
-                    min(candidate - effective_rudder, maximum_change),
+                    min((0.0 if release else candidate) - effective_rudder, maximum_change),
                 )
                 effective_rudder += helm_delta
-                desired_speed = speed_km_s * (1 - (1 - turn_speed_retention) * abs(effective_rudder))
-                current_speed += (desired_speed - current_speed) * (1 - math.exp(-step / max(1.0, speed_response_seconds)))
-                # Positive E rudder turns clockwise in minimap coordinates,
+                retention = 1 - (1 - turn_speed_retention) * abs(effective_rudder)
+                if drive_profile is not None:
+                    u, power = drive_profile.step(current_speed / full_speed_km_s, power,
+                                                  throttle_fraction, retention, step)
+                    current_speed = u * full_speed_km_s
+                else:
+                    current_speed += (speed_km_s * retention - current_speed) * (1 - math.exp(-step / max(1.0, speed_response_seconds)))
+                # Positive right rudder turns clockwise in minimap coordinates,
                 # whose Y axis points down, hence the positive angle update.
-                target_yaw_rate = effective_rudder * current_speed / turn_radius
+                target_yaw_rate = effective_rudder * current_speed / radius_at(current_speed)
+                yaw_tau = yaw_tau_at(current_speed)
                 yaw_rate += (target_yaw_rate - yaw_rate) * (
-                    1.0 if yaw_response_seconds <= 0 else
-                    1 - math.exp(-step / yaw_response_seconds)
+                    1.0 if yaw_tau <= 0 else 1 - math.exp(-step / yaw_tau)
                 )
                 heading_angle += yaw_rate * step
+                swept_angle += abs(yaw_rate) * step
                 x += math.cos(heading_angle) * current_speed * pixels_per_km * step
                 y += math.sin(heading_angle) * current_speed * pixels_per_km * step
+                if held_steering:
+                    nearest_km = min(nearest_km, math.hypot(target_x - x, target_y - y) / pixels_per_km)
                 elapsed += step
 
                 if not (0 <= x < width and 0 <= y < height):
@@ -1095,6 +1157,13 @@ class Vision:
                 - abs(candidate) * 0.06
                 - direction_change * 0.08
             )
+            if held_steering:
+                # Reward actually approaching the waypoint, not the compass
+                # bearing obtained after a full circle. Prefer coasting when
+                # it reaches essentially the same water.
+                target_score += (initial_distance_km - nearest_km) * 1.1
+                target_score -= swept_angle * 0.45
+                target_score -= max(0.0, swept_angle - math.pi) * 2.5
             escape_score = (
                 (collision_time if collision_time is not None else horizon) * 0.08
                 + min(mean_future_clearance, 4.0) * 1.6
@@ -1122,6 +1191,26 @@ class Vision:
         ]
         avoidance_required = target_choice["collision_time"] is not None
         if safe_results:
+            if held_steering:
+                heading_angle = math.atan2(heading_y, heading_x)
+                bearing = math.atan2(target_y - start_y, target_x - start_x) - heading_angle
+                yaw = start_yaw
+                anticipate = yaw * yaw_tau_at(start_speed) + (
+                    initial_helm * abs(initial_helm) * shift_seconds * start_speed / (2 * radius_at(start_speed))
+                )
+                # The first frame with a new target may contain noisy angular
+                # velocity. Bound the feed-forward term and keep ±7° deadband.
+                error = bearing - max(-.65, min(.65, anticipate))
+                error = math.atan2(math.sin(error), math.cos(error))
+                if abs(error) > math.radians(155):
+                    # With a true sternward waypoint the wrapped angle can
+                    # jump across ±180°. Keep the established turn side.
+                    error = math.copysign(abs(error), yaw if abs(yaw) >= .01 else (initial_helm or side))
+                aligned = [item for item in safe_results
+                           if item["rudder"] == 0 or (abs(error) > math.radians(7)
+                                                     and item["rudder"] * error > 0)]
+                if aligned:
+                    safe_results = aligned
             selected = max(
                 safe_results,
                 key=lambda item: (
@@ -1925,6 +2014,11 @@ class Vision:
         payload = base64.b64encode(encoded.tobytes()).decode("ascii")
         return f"data:image/jpeg;base64,{payload}"
 
+    @staticmethod
+    def read_engine_order(image):
+        from core.engine_order import read_engine_order
+        return read_engine_order(image)
+
     def find_health_bar(self, image):
         area = detect_hud_layout(image).crop(image, "health_bar")
         return area if area.size else None
@@ -2478,10 +2572,10 @@ class Vision:
             ),
         }
 
-    def in_port(self, image):
+    def _port_button_fill(self, image):
         battle_button = self._crop_region(image, PORT_BATTLE_BUTTON)
         if battle_button.size == 0:
-            return False
+            return 0.0
         hsv = cv2.cvtColor(battle_button, cv2.COLOR_BGR2HSV)
         colored = cv2.inRange(
             hsv, np.array([90, 55, 70]), np.array([135, 255, 255])
@@ -2494,7 +2588,14 @@ class Vision:
         largest = 0 if labels <= 1 else int(stats[1:, cv2.CC_STAT_AREA].max())
         # The real port action is one solid button. Battle score markers can
         # occupy the same top-centre ROI but only form tiny disconnected blobs.
-        solid_button_ratio = largest / max(colored.size, 1)
+        return largest / max(colored.size, 1)
+
+    def has_port_button_candidate(self, image):
+        """A solid header button warrants checking the actual action text."""
+        return self._port_button_fill(image) > 0.12
+
+    def in_port(self, image):
+        solid_button_ratio = self._port_button_fill(image)
         anchors = self._port_anchor_votes(image)
         anchor_count = sum(bool(value) for value in anchors.values())
         logger.debug(
@@ -3354,16 +3455,22 @@ class Vision:
             return False
         if not self._has_battle_hud_layout(image):
             return False
-        minimap = self.find_minimap(image)
-        if minimap is None:
-            return False
-        if self.find_player_pose_on_minimap(minimap) is None:
-            return False
+        # The map arrow is frequently unreadable at a different HUD scale.
+        # Do not make pose extraction a prerequisite for reading the two
+        # independent numeric anchors: that creates a circular dependency
+        # which prevents the navigation code from ever attempting recovery.
         clock = self.read_battle_clock_seconds(image, backend)
         if clock is None or not 0 <= clock <= 30 * 60:
             return False
         health = self.read_health_fraction(image, backend)
         return health is not None and 0 <= health <= 1
+
+    def has_measured_battle_hud(self, image) -> bool:
+        """Use three actual HUD landmarks when OCR and colour disagree."""
+        layout = detect_hud_layout(image)
+        return all(layout.source(name) == "anchor" for name in (
+            "player", "consumables", "minimap",
+        ))
 
     def _has_battle_hud_layout(self, image):
         """Independent HUD layout evidence, without consulting the port veto."""

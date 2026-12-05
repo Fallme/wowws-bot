@@ -25,7 +25,9 @@ class BattlePhaseTracker:
             return BattlePhase.LOADING if screen == ScreenState.LOADING else BattlePhase.UNKNOWN
         if clock is None or not 0 <= clock <= self.duration_seconds:
             self.previous = None
-            return BattlePhase.UNKNOWN
+            # A temporary OCR miss cannot undo an already observed start
+            # while a fresh frame still confirms the battle HUD.
+            return BattlePhase.ACTIVE if self.active else BattlePhase.UNKNOWN
         if clock == self.duration_seconds:
             self.previous = (clock, now)
             self.active = False

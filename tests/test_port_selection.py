@@ -313,6 +313,16 @@ class PortSelectionTests(unittest.TestCase):
             ("napoli", 0.50, "ocr_low_confidence"),
         )
 
+    def test_selected_ship_rejects_ambiguous_titles(self):
+        image = np.zeros((1440, 2560, 3), dtype=np.uint8)
+        for confidence in (0.90, 0.50):
+            with self.subTest(confidence=confidence):
+                backend = self.backend(
+                    self.OcrToken("那不勒斯", confidence, ((100, 80), (260, 80), (260, 115), (100, 115))),
+                    self.OcrToken("波美拉尼亚", confidence, ((300, 160), (480, 160), (480, 195), (300, 195))),
+                )
+                self.assertEqual(self.detect_selected_ship(image, backend), (None, 0.0, "ocr_ambiguous"))
+
     def test_ship_switch_verification_reads_right_upper_card_after_click(self):
         image = np.zeros((1440, 2560, 3), dtype=np.uint8)
         backend = self.backend(

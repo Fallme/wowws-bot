@@ -10,15 +10,11 @@ import cv2
 from core.calibration import CalibrationStore, InputCalibration
 from core.input import configured_input_backend, create_input_controller
 from core.launcher import launch_game
+from core.ocr import RapidOcrBackend
 from core.ui import ScreenState
 from core.vision import Vision
 from core.window import ensure_game_window_foreground, find_game_window
-from port_navigator import (
-    enter_battle,
-    ensure_requested_mode,
-    handle_post_battle,
-    select_requested_ship,
-)
+from port_navigator import enter_battle, handle_post_battle
 
 
 CALIBRATION_ACTIONS = (
@@ -199,6 +195,7 @@ class WebCalibrationWorkflow:
                 self.message = "正在等待港口并配置联合作战"
 
             deadline = time.monotonic() + 300
+            port_backend = None
             port_configured = False
             while time.monotonic() < deadline:
                 if cancel_event.is_set():
@@ -223,15 +220,23 @@ class WebCalibrationWorkflow:
                     self.sleep(2)
                     continue
                 if screen == ScreenState.PORT:
-                    if not port_configured:
-                        self.activator(hwnd)
-                        if not select_requested_ship(hwnd, self.ship, vision=vision):
-                            raise RuntimeError("网页流程未能确认目标舰船")
-                        if not ensure_requested_mode(hwnd, "cooperative", vision=vision):
-                            raise RuntimeError("网页流程未能确认联合作战模式")
-                        port_configured = True
-                    if not enter_battle(hwnd, vision=vision, configure_port=False):
-                        raise RuntimeError("网页流程未能点击加入战斗")
+                    if port_backend is None:
+                        if not port_configured:
+                            self.activator(hwnd)
+                        # Build the OCR backend once per wait, not per poll:
+                        # each construction reloads the detection models.
+                        port_backend = RapidOcrBackend()
+                    if not enter_battle(
+                        hwnd,
+                        vision=vision,
+                        configure_port=not port_configured,
+                        requested_mode="cooperative",
+                        ship_key=self.ship,
+                        backend=port_backend,
+                        should_abort=cancel_event.is_set,
+                    ):
+                        raise RuntimeError("网页流程未能确认联合作战模式、目标舰船或加入战斗")
+                    port_configured = True
                     with self.lock:
                         if cancel_event.is_set():
                             return

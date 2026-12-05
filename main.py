@@ -8,6 +8,8 @@ import os
 import re
 import subprocess
 import time
+from contextvars import ContextVar
+from functools import wraps
 from runtime_control import shutdown_after_plan
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -23,14 +25,17 @@ from core.input import configured_input_backend
 from core.feedback import SafetyFault
 from core.frame_guard import CaptureFault
 from core.blockage_diagnostics import BlockageTrace
-from core.overlay_hints import escape_close_hint, port_subpage_title
+from core.overlay_hints import escape_close_hint, login_ad_escape_hint, port_subpage_title
 from core.launcher import launch_game, last_launch_client
 from core.results import BattleRewards, ResultRewardReader
 from core.tactical_geometry import TacticalMapGeometry, detect_tactical_map_geometry
+from core.tactical_geometry import register_occluded_grid
+from strategy.opening_waypoint import opening_caps, reference_land, safe_leg, select_cap, water_target
 from core.ui import ScreenState
 from core.battle_phase import BattlePhase, BattlePhaseTracker
 from core.window import (
     activate_window,
+    center_game_cursor,
     configured_game_process_names,
     ensure_game_window_foreground,
     find_game_window,
@@ -39,6 +44,7 @@ from core.window import (
     is_usable_game_window,
     maximize_game_window,
     physical_click,
+    physical_scroll,
     set_automation_input_observer,
     set_interaction_pause_guard,
     window_message_click,
@@ -156,6 +162,144 @@ def recovery_escape_hint(bot, image, state):
         return None
 
 
+def login_ad_game_foreground(bot):
+    """Observe focus without bringing a user-selected window to the front."""
+    if not hasattr(bot, "gamepad"):
+        return True
+    try:
+        return (is_game_window(bot.hwnd)
+                and int(ctypes.windll.user32.GetForegroundWindow() or 0) == int(bot.hwnd))
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
+def maybe_dismiss_login_ad(bot, image, stage):
+    """One bounded Esc for an unrecognized pre/post reward login page.
+
+    This is deliberately separate from generic unknown-page recovery.  The
+    fixed daily-reward claim, battle, loading and result policies are unchanged.
+    """
+    if stage not in {"before_reward", "after_reward"} or operation_paused(bot):
+        return False
+    if not login_ad_game_foreground(bot):
+        return False
+    episodes = getattr(bot, "_login_ad_episodes", None)
+    if episodes is None:
+        episodes = bot._login_ad_episodes = {}
+    now = time.monotonic()
+    episode = episodes.setdefault(stage, {"since": now, "last_scan": float("-inf"),
+                                          "attempted": False, "ocr_ok": False})
+    elapsed = now - episode["since"]
+    if episode["attempted"] or elapsed < 12.0:
+        return False
+    backend = getattr(getattr(bot, "distance_reader", None), "backend", None)
+    if backend is None or not getattr(image, "size", 0):
+        return False
+    if loading_start_action_visible(bot, image):
+        return False
+    port_carousel = getattr(bot.vision, "_is_port_ship_bar", None)
+    try:
+        if callable(port_carousel) and port_carousel(image):
+            return False
+    except Exception:
+        logger.debug("登录广告恢复前港口舰船栏检查失败", exc_info=True)
+        return False
+    numeric_hud = getattr(bot.vision, "has_numeric_battle_hud", None)
+    try:
+        if callable(numeric_hud) and numeric_hud(image, backend):
+            return False
+    except Exception:
+        logger.debug("登录广告恢复前战斗 HUD 检查失败", exc_info=True)
+        return False
+    if now - episode["last_scan"] >= 15.0:
+        episode["last_scan"] = now
+        started = time.perf_counter()
+        try:
+            hint, tokens, safe = login_ad_escape_hint(image, backend)
+            signature = frozenset(
+                "".join(str(item["text"]).casefold().split())
+                for item in tokens if str(item["text"]).strip()
+            )
+            previous_signature = episode.get("ocr_signature")
+            if previous_signature and signature:
+                overlap = len(previous_signature & signature) / len(previous_signature | signature)
+                if overlap < 0.4:
+                    # A different unknown page has appeared. Its own stall
+                    # clock starts now; animation with stable text does not.
+                    episode["since"] = now
+                    elapsed = 0.0
+                    episode["stable_scans"] = 1
+                else:
+                    episode["stable_scans"] = episode.get("stable_scans", 1) + 1
+            else:
+                episode["stable_scans"] = 1
+            episode["ocr_signature"] = signature
+            episode["ocr_ok"] = True
+            episode["safe"] = safe
+            episode["hint"] = hint
+            episode["tokens"] = tokens
+            episode["ocr_error"] = None
+        except Exception as error:
+            episode["ocr_ok"] = False
+            episode["hint"] = None
+            episode["tokens"] = []
+            episode["ocr_error"] = f"{type(error).__name__}: {error}"
+        episode["ocr_elapsed_ms"] = round((time.perf_counter() - started) * 1000, 1)
+        episode["ocr_provider"] = str(getattr(backend, "execution_provider", "unknown"))
+        blockage_trace(bot, f"login_ad_{stage}").record(
+            image, state=ScreenState.UNKNOWN, action="inspect_ad", attempt=0,
+            details={"wait_seconds": round(elapsed, 1), "ocr_tokens": episode["tokens"],
+                     "ocr_elapsed_ms": episode["ocr_elapsed_ms"],
+                     "ocr_provider": episode["ocr_provider"],
+                     "ocr_error": episode["ocr_error"], "esc_hint": episode["hint"]},
+        )
+    hint = episode.get("hint")
+    # Missing OCR is not evidence that a page is safe to dismiss.  A hint
+    # permits the first attempt after 12 s; absent a hint, give the page 45 s.
+    if (not episode["ocr_ok"] or not episode.get("safe")
+            or (hint is None and (elapsed < 45.0 or episode.get("stable_scans", 0) < 2))):
+        return False
+    if operation_paused(bot) or not login_ad_game_foreground(bot):
+        return False
+    try:
+        fresh = bot.vision.grab(bot.hwnd, allow_stale=True)
+        if (classify_battle_continuity_screen(bot, fresh) != ScreenState.UNKNOWN
+                or loading_start_action_visible(bot, fresh)):
+            return False
+        if callable(port_carousel) and port_carousel(fresh):
+            return False
+        if callable(numeric_hud) and numeric_hud(fresh, backend):
+            return False
+    except Exception:
+        logger.debug("登录广告 Esc 前新画面复核失败；不发送按键", exc_info=True)
+        return False
+    escape = getattr(getattr(bot, "gamepad", None), "escape", None)
+    if escape is None:
+        return False
+    if operation_paused(bot) or not login_ad_game_foreground(bot):
+        return False
+    trace = blockage_trace(bot, f"login_ad_{stage}")
+    details = {"wait_seconds": round(elapsed, 1), "reason": "ocr_esc_hint" if hint else "stalled_login_page",
+               "esc_hint": hint, "ocr_tokens": episode["tokens"],
+               "ocr_elapsed_ms": episode["ocr_elapsed_ms"],
+               "ocr_provider": episode["ocr_provider"]}
+    trace.record(fresh, state=ScreenState.UNKNOWN, action="escape_login_ad",
+                 attempt=1, phase="before", details=details)
+    # Consume the episode budget before dispatch: a backend exception cannot
+    # create a rapid retry loop on the same page.
+    episode["attempted"] = True
+    try:
+        escape()
+    except RuntimeError as error:
+        logger.warning("登录广告 Esc 未能派发: %s", error)
+        return False
+    acknowledge_automation_input(bot)
+    bot._login_ad_pending = stage
+    logger.warning("%s 未识别广告停留 %.0f 秒，发送一次 Esc 后重新识别",
+                   "每日奖励前" if stage == "before_reward" else "每日奖励后", elapsed)
+    return True
+
+
 def dismiss_unknown_overlay(bot, *, attempts=3):
     """Close an unrecognized overlay without navigating away from a match.
 
@@ -174,7 +318,7 @@ def dismiss_unknown_overlay(bot, *, attempts=3):
             image = bot.vision.grab(bot.hwnd, allow_stale=True)
         except CaptureFault:
             return ScreenState.UNKNOWN
-        state = classify_runtime_screen(bot, image)
+        state = classify_battle_continuity_screen(bot, image)
         if pending is not None:
             trace.record(image, state=state, action="escape", attempt=pending, phase="after")
             pending = None
@@ -452,6 +596,7 @@ def force_terminate_process_tree(pid: int) -> bool:
         result = subprocess.run(
             ["taskkill", "/F", "/T", "/PID", str(int(pid))],
             capture_output=True, timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if result.returncode == 0:
             return True
@@ -539,6 +684,7 @@ def close_wargaming_platform_after_plan() -> bool:
             result = subprocess.run(
                 ["taskkill", "/F", "/T", "/IM", name],
                 capture_output=True, timeout=10,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except (OSError, subprocess.TimeoutExpired):
             logger.debug("关闭 Wargaming 平台进程失败: %s", name, exc_info=True)
@@ -555,6 +701,10 @@ def close_wargaming_platform_after_plan() -> bool:
 def operation_stopped(bot) -> bool:
     limits = getattr(bot, "run_limits", None)
     return bool(limits is not None and limits.stop_requested())
+
+
+def web_resume_scene_pending(bot) -> bool:
+    return getattr(getattr(bot, "intervention", None), "resume_scene_pending", False) is True
 
 
 def operation_paused(bot: BattleBot) -> bool:
@@ -668,7 +818,35 @@ def loading_start_action_visible(bot, image) -> bool:
         return False
 
 
+# One decision may call both classifiers. Reuse the same loading-button
+# observation inside that call only (never across screenshots or worker threads).
+_scene_facts = ContextVar("scene_facts", default=None)
+
+
+def _same_scene_decision(classifier):
+    @wraps(classifier)
+    def classify(bot, image):
+        facts = _scene_facts.get()
+        if facts is not None and facts[0] is bot and facts[1] is image:
+            return classifier(bot, image)
+        token = _scene_facts.set((bot, image, {}))
+        try:
+            return classifier(bot, image)
+        finally:
+            _scene_facts.reset(token)
+    return classify
+
+
 def loading_start_confirmed(bot, image) -> bool:
+    facts = _scene_facts.get()
+    if facts is None or facts[0] is not bot or facts[1] is not image:
+        return _read_loading_start(bot, image)
+    if "loading_start" not in facts[2]:
+        facts[2]["loading_start"] = _read_loading_start(bot, image)
+    return facts[2]["loading_start"]
+
+
+def _read_loading_start(bot, image) -> bool:
     """Confirm the action text; missing OCR is not positive button evidence."""
     if not loading_start_action_visible(bot, image):
         return False
@@ -719,6 +897,7 @@ def battle_overlay_text_confirmed(image, backend, state) -> bool:
     return False
 
 
+@_same_scene_decision
 def classify_runtime_screen(bot, image) -> ScreenState:
     """Classify normal game pages plus OCR-confirmed first-login rewards."""
     state = bot.vision.classify_screen(image)
@@ -730,6 +909,15 @@ def classify_runtime_screen(bot, image) -> ScreenState:
         # must be closed before driving, ship selection or battle entry.
         if port_subpage_title(image, backend) is not None:
             return ScreenState.UNKNOWN
+    if state in {ScreenState.ESCAPE_MENU, ScreenState.EXIT_CONFIRMATION}:
+        # The battle-type card page has a blurred port background and can
+        # satisfy the broad blue-modal heuristics. It is a selector, not the
+        # Esc menu: pressing Esc there would close the page mid-selection.
+        try:
+            if in_battle_type_selector(image, backend):
+                return ScreenState.UNKNOWN
+        except Exception:
+            logger.debug("战斗模式选择页复核失败", exc_info=True)
     # Some loading-tip artwork resembles result buttons. The exact current
     # start-action text is stronger proof that no battle has finished yet.
     if state == ScreenState.RESULTS and loading_start_confirmed(bot, image):
@@ -821,6 +1009,7 @@ def classify_runtime_screen(bot, image) -> ScreenState:
     return state
 
 
+@_same_scene_decision
 def classify_battle_continuity_screen(bot, image) -> ScreenState:
     """Give a positive live HUD priority while a match is being entered/resumed.
 
@@ -856,20 +1045,39 @@ def classify_battle_continuity_screen(bot, image) -> ScreenState:
         if loading_start_confirmed(bot, image):
             logger.info("检测到战斗开始按钮，保持加载态，暂不发送驾驶指令")
             return ScreenState.LOADING
+    # Resolve colour conflicts with actual HUD landmarks or independent
+    # numeric readings. A confirmed menu action still has priority.
+    measured_hud = getattr(bot.vision, "has_measured_battle_hud", None)
+    numeric_hud = getattr(bot.vision, "has_numeric_battle_hud", None)
+    port_button = getattr(bot.vision, "has_port_button_candidate", None)
+    backend = getattr(getattr(bot, "distance_reader", None), "backend", None)
+    if state == ScreenState.BATTLE and backend is not None:
+        # A compact port layout on a large frame may lose the carousel/side
+        # texture votes. Verify the label when the header button is still visible.
+        try:
+            if (callable(port_button) and port_button(image)
+                    and port_battle_action_point(image, backend) is not None):
+                return ScreenState.PORT
+        except Exception:
+            logger.debug("港口按钮文字复核暂不可用", exc_info=True)
     if state not in {ScreenState.PORT, ScreenState.LOADING}:
         return state
-    # The ordinary HUD detector deliberately vetoes PORT, so asking it again
-    # cannot resolve a false port match. Require independent numeric HUD proof
-    # before overriding that veto in this already-committed battle workflow.
-    numeric_hud = getattr(bot.vision, "has_numeric_battle_hud", None)
-    backend = getattr(getattr(bot, "distance_reader", None), "backend", None)
-    if callable(numeric_hud) and backend is not None:
+    if backend is not None:
         try:
-            if numeric_hud(image, backend):
-                logger.info("战斗连续性复核：本船血量、比赛计时与 HUD 成立，覆盖%s误判", state.value)
+            measured = callable(measured_hud) and measured_hud(image)
+            if measured or (callable(numeric_hud) and numeric_hud(image, backend)):
+                if (state == ScreenState.PORT
+                        and (not measured or not callable(port_button) or port_button(image))
+                        and port_battle_action_point(image, backend) is not None):
+                    return state
+                logger.debug(
+                    "战斗连续性复核：%s成立，覆盖%s误判",
+                    "实测航速盘、按键栏和小地图网格" if measured else "本船血量、比赛计时与 HUD",
+                    state.value,
+                )
                 return ScreenState.BATTLE
         except Exception:
-            logger.debug("战斗连续性数值 HUD 复核失败，保留当前判定", exc_info=True)
+            logger.debug("战斗连续性 HUD 复核失败，保留当前判定", exc_info=True)
     if state != ScreenState.PORT:
         return state
     detector = getattr(bot.vision, "_has_battle_hud", None)
@@ -881,6 +1089,16 @@ def classify_battle_continuity_screen(bot, image) -> ScreenState:
         logger.debug("战斗连续性 HUD 复核失败", exc_info=True)
         return state
     if battle_hud_visible:
+        # A visible 加入战斗 header is a hard port boundary. The port's own
+        # harbour minimap and ship card otherwise satisfy the battle-HUD
+        # anchors, which let a port equipment page be driven as if in battle.
+        if backend is not None and callable(port_button):
+            try:
+                if (port_button(image)
+                        and port_battle_action_point(image, backend) is not None):
+                    return state
+            except Exception:
+                logger.debug("战斗连续性港口按钮复核失败", exc_info=True)
         logger.info("战斗连续性复核：小地图与 HUD 锚点成立，覆盖本帧港口误判")
         return ScreenState.BATTLE
     return state
@@ -1017,6 +1235,31 @@ def battle_phase_clock_fallback_ready(bot, image):
     find_player_pose = getattr(vision, "find_player_pose_on_minimap", None)
     if not callable(find_minimap) or not callable(find_player_pose):
         return False, "no_minimap_detector"
+    # The port equipment page also shows a harbour minimap, a ship card and a
+    # crew bar, so it passes the anchors below. A readable 加入战斗 header is
+    # definitive port evidence and must never be driven as a battle.
+    fallback_backend = getattr(
+        getattr(bot, "distance_reader", None), "backend", None)
+    port_button = getattr(vision, "has_port_button_candidate", None)
+    if fallback_backend is not None and callable(port_button):
+        try:
+            if (port_button(image)
+                    and port_battle_action_point(image, fallback_backend) is not None):
+                return False, "port_battle_action_visible"
+        except Exception:
+            logger.debug("计时兜底检查港口按钮失败", exc_info=True)
+    # Port subpages (economy/equipment) keep the ship carousel but have no
+    # Join Battle header, so the button veto above misses them. Their harbour
+    # minimap and card decoration otherwise pass every anchor below.
+    carousel = getattr(vision, "_is_port_ship_bar", None)
+    measured_hud = getattr(vision, "has_measured_battle_hud", None)
+    if callable(carousel):
+        try:
+            battle_frame = callable(measured_hud) and measured_hud(image)
+            if carousel(image) and not battle_frame:
+                return False, "port_carousel_visible"
+        except Exception:
+            logger.debug("计时兜底检查港口舰船栏失败", exc_info=True)
     try:
         minimap = find_minimap(image)
         pose = (
@@ -1054,7 +1297,8 @@ def battle_phase_clock_fallback_ready(bot, image):
     return True, ""
 
 
-def wait_for_recognized_screen(bot: BattleBot, timeout: float = 300.0):
+def wait_for_recognized_screen(bot: BattleBot, timeout: float = 300.0,
+                               *, login_ad_stage: str | None = None):
     """Wait through login/splash/loading until an actionable screen is visible."""
     deadline = time.monotonic() + max(1.0, float(timeout))
     last_state = ScreenState.UNKNOWN
@@ -1076,7 +1320,13 @@ def wait_for_recognized_screen(bot: BattleBot, timeout: float = 300.0):
             time.sleep(0.15)
             deadline += max(0.0, time.monotonic() - paused_at)
             continue
-        if not ensure_capture_foreground(bot):
+        foreground_ready = (login_ad_game_foreground(bot) if login_ad_stage
+                            else ensure_capture_foreground(bot))
+        if not foreground_ready:
+            # Login ads are not permission to steal focus. The startup path
+            # foregrounds the game once; subsequent focus changes are manual.
+            if login_ad_stage:
+                deadline += 0.5
             time.sleep(0.5)
             continue
         try:
@@ -1085,7 +1335,18 @@ def wait_for_recognized_screen(bot: BattleBot, timeout: float = 300.0):
             logger.info("游戏仍在启动，画面暂不可用: %s", error)
             time.sleep(2)
             continue
-        last_state = classify_runtime_screen(bot, image)
+        last_state = classify_battle_continuity_screen(bot, image)
+        if login_ad_stage:
+            pending = getattr(bot, "_login_ad_pending", None)
+            if pending == login_ad_stage:
+                blockage_trace(bot, f"login_ad_{login_ad_stage}").record(
+                    image, state=last_state, action="escape_login_ad",
+                    attempt=1, phase="after")
+                bot._login_ad_pending = None
+            episode = getattr(bot, "_login_ad_episodes", {}).get(login_ad_stage)
+            if episode is not None and last_state != ScreenState.UNKNOWN:
+                episode["since"] = time.monotonic()
+                episode["last_scan"] = float("-inf")
         subpage = (port_subpage_title(image, backend)
                    if last_state == ScreenState.UNKNOWN else None)
         subpage_consecutive = (
@@ -1215,52 +1476,58 @@ def wait_for_recognized_screen(bot: BattleBot, timeout: float = 300.0):
             ScreenState.BATTLE,
             ScreenState.RESULTS,
         } and consecutive >= 2:
+            if login_ad_stage:
+                finish_blockage_trace(bot, f"login_ad_{login_ad_stage}",
+                                      image, last_state)
             return image, last_state
+        if login_ad_stage and last_state == ScreenState.UNKNOWN:
+            maybe_dismiss_login_ad(bot, image, login_ad_stage)
         time.sleep(2)
-    return None, last_state
+    # A last-frame guess at the deadline is not a confirmed startup scene.
+    return None, ScreenState.UNKNOWN
 
 
-def automatic_input_preflight(bot, title, rect, screen_state, store=None):
-    """Safely validate capture, focus and input dispatch before matchmaking.
-
-    No combat action is sent in port.  We release all movement keys and verify
-    that the same game window remains capturable.  Actual throttle acceptance
-    is then verified by the existing closed-loop minimap feedback in battle.
-    """
+def automatic_input_preflight(bot, title, rect, screen_state, store=None, *, observe_only=False):
+    """Validate live capture before any input probe; resume preserves controls."""
     store = store or CalibrationStore()
-    if screen_state not in {ScreenState.PORT, ScreenState.BATTLE, ScreenState.RESULTS,
-                            ScreenState.DAILY_REWARD}:
+    if screen_state == ScreenState.UNKNOWN or (not observe_only and screen_state not in {
+        ScreenState.PORT, ScreenState.BATTLE, ScreenState.RESULTS, ScreenState.DAILY_REWARD,
+    }):
         raise SafetyFault(f"自动自检无法确认当前游戏界面: {screen_state.value}")
     if not ensure_capture_foreground(bot):
         raise SafetyFault("无法激活游戏窗口，输入自检未通过")
     time.sleep(0.4)
-    # Entering the controller while a battle is already under way must not
-    # change throttle or cancel an in-game autopilot.  The old universal
-    # "stop" probe was a safe port check, but it was a real brake command in
-    # battle and is the direct cause of resumed battles starting at STOP.
-    if screen_state == ScreenState.BATTLE:
-        input_check = "battle_controls_preserved"
-    elif screen_state == ScreenState.DAILY_REWARD:
-        # Startup recognizes this overlay; let the lifecycle claim/close it.
-        # Movement key probes are unnecessary on a reward dialog.
-        input_check = "reward_controls_preserved"
-    else:
-        bot.gamepad.stop()
-        input_check = "safe_release_dispatched"
     # Port and result pages can be legitimately pixel-identical for minutes.
     # OCR model warm-up may also take longer than FrameGuard's stale timeout.
     # Requiring visual motion here made a static result page fail preflight
     # before the lifecycle could click ``继续战斗``. Battle HUDs remain strict:
     # a motionless combat frame is still treated as a frozen capture backend.
-    static_screen = screen_state in {ScreenState.PORT, ScreenState.RESULTS,
-                                    ScreenState.DAILY_REWARD}
     verification_frame = bot.vision.grab(
         bot.hwnd,
-        allow_stale=static_screen,
+        allow_stale=screen_state != ScreenState.BATTLE,
     )
-    verified_state = bot.vision.classify_screen(verification_frame)
+    verified_state = classify_battle_continuity_screen(bot, verification_frame)
+    if observe_only and verified_state == ScreenState.UNKNOWN and screen_state == ScreenState.SURVEY:
+        backend = getattr(getattr(bot, "distance_reader", None), "backend", None)
+        if is_battle_survey_page(verification_frame, backend=backend):
+            verified_state = ScreenState.SURVEY
     if verified_state == ScreenState.UNKNOWN:
-        raise SafetyFault("输入释放后无法确认游戏画面，自动自检未通过")
+        if observe_only:
+            raise CaptureFault("续跑自检时游戏画面发生变化")
+        raise SafetyFault("无法确认游戏画面，自动自检未通过")
+    # An input probe may change throttle in battle. Resume is observation
+    # only, and fresh starts can probe only on a currently verified port/result.
+    if verified_state == ScreenState.BATTLE:
+        input_check = "battle_controls_preserved"
+    elif verified_state == ScreenState.DAILY_REWARD:
+        input_check = "reward_controls_preserved"
+    elif not observe_only and verified_state in {ScreenState.PORT, ScreenState.RESULTS}:
+        if operation_paused(bot):
+            raise CaptureFault("自检时检测到暂停，需重新确认游戏画面")
+        bot.gamepad.stop()
+        input_check = "safe_release_dispatched"
+    else:
+        input_check = "resume_controls_preserved"
 
     # Steam first exposes a tiny transient WoWS surface (for example 202x56)
     # before the DirectX client finishes maximizing. Persist the live client
@@ -1313,7 +1580,7 @@ def wait_while_loading(
         logger.info("加载检查画面暂不可用，交回生命周期重试: %s", error)
         return None
     while (
-        bot.vision.classify_screen(image) == ScreenState.LOADING
+        classify_battle_continuity_screen(bot, image) == ScreenState.LOADING
         and time.monotonic() < deadline
     ):
         if should_stop and should_stop():
@@ -1350,7 +1617,7 @@ def timed_port_action(label, action, *args, **kwargs):
 def prepare_battle(bot: BattleBot, should_stop=None, configure_port=True):
     """Normalize the current menu state and request matchmaking."""
     def port_action_paused():
-        return operation_paused(bot)
+        return operation_paused(bot) or web_resume_scene_pending(bot)
 
     if port_action_paused():
         return False
@@ -1367,7 +1634,7 @@ def prepare_battle(bot: BattleBot, should_stop=None, configure_port=True):
         return False
     if should_stop and should_stop():
         return False
-    state = classify_runtime_screen(bot, image)
+    state = classify_battle_continuity_screen(bot, image)
 
     if state == ScreenState.DAILY_REWARD:
         if port_action_paused():
@@ -1383,6 +1650,8 @@ def prepare_battle(bot: BattleBot, should_stop=None, configure_port=True):
             confirm_action=getattr(bot.gamepad, "confirm", None),
             close_action=getattr(bot.gamepad, "escape", None),
         ):
+            bot._login_daily_reward_seen = True
+            bot._login_reward_just_claimed = True
             logger.info("每日奖励领取及关闭操作已派发，重新识别后继续港口流程")
             time.sleep(1.0)
         return False
@@ -1442,7 +1711,7 @@ def prepare_battle(bot: BattleBot, should_stop=None, configure_port=True):
     except CaptureFault as error:
         logger.info("港口复核画面暂不可用，本轮不执行选船: %s", error)
         return False
-    confirmed_state = classify_runtime_screen(bot, confirmation)
+    confirmed_state = classify_battle_continuity_screen(bot, confirmation)
     if confirmed_state == ScreenState.BATTLE:
         logger.info("港口复核帧检测到战斗 HUD，取消选船并直接接管当前战斗")
         return True
@@ -1456,16 +1725,26 @@ def prepare_battle(bot: BattleBot, should_stop=None, configure_port=True):
 
     configure_port = configure_port or bool(getattr(bot, "_port_recheck_required", False))
     logger.info("已连续确认港口，准备复核配置并进入战斗")
+    ship_key = os.environ.get("WOWS_SHIP", "pommern")
+    mode = os.environ.get("WOWS_MODE", "asymmetric")
+    custom_name = os.environ.get("WOWS_CUSTOM_SHIP_NAME", "")
+    backend = getattr(getattr(bot, "distance_reader", None), "backend", None)
     if configure_port:
-        ship_key = os.environ.get("WOWS_SHIP", "pommern")
-        mode = os.environ.get("WOWS_MODE", "asymmetric")
+        if not timed_port_action("战斗模式复核与选择", ensure_requested_mode,
+            bot.hwnd,
+            mode,
+            vision=bot.vision,
+            backend=backend,
+            should_abort=port_action_paused,
+        ):
+            logger.warning("未能安全确认目标战斗模式；不操作下方舰船栏")
+            return False
         if not timed_port_action("目标舰船复核与选择", select_requested_ship,
             bot.hwnd,
             ship_key,
             vision=bot.vision,
-            ocr_backend=getattr(
-                getattr(bot, "distance_reader", None), "backend", None
-            ),
+            custom_name=custom_name,
+            ocr_backend=backend,
             should_abort=port_action_paused,
             require_port_action=True,
         ):
@@ -1474,28 +1753,25 @@ def prepare_battle(bot: BattleBot, should_stop=None, configure_port=True):
         if not timed_port_action("指挥官复核", ensure_selected_ship_commander,
             bot.hwnd,
             ship_key,
-            custom_name=os.environ.get("WOWS_CUSTOM_SHIP_NAME", ""),
-            backend=getattr(getattr(bot, "distance_reader", None), "backend", None),
+            custom_name=custom_name,
+            backend=backend,
             should_abort=port_action_paused,
         ):
             logger.warning("目标舰船指挥官状态未完成复核或召回；等待重新识别")
-            return False
-        if not timed_port_action("战斗模式复核与选择", ensure_requested_mode,
-            bot.hwnd,
-            mode,
-            vision=bot.vision,
-            backend=getattr(getattr(bot, "distance_reader", None), "backend", None),
-            should_abort=port_action_paused,
-        ):
-            logger.warning("未能安全选择目标战斗模式")
             return False
     if not timed_port_action("加入战斗", enter_battle,
         bot.hwnd,
         vision=bot.vision,
         configure_port=False,
-        backend=getattr(getattr(bot, "distance_reader", None), "backend", None),
+        requested_mode=mode,
+        ship_key=ship_key,
+        custom_name=custom_name,
+        backend=backend,
         should_abort=port_action_paused,
     ):
+        # Even a locked ship is only a history hint. If read-only entry did
+        # not succeed, retry the full setup on the next confirmed port visit.
+        bot._port_recheck_required = True
         logger.warning("“加入战斗”请求未能派发或未通过港口复核")
         return False
     bot._port_recheck_required = False
@@ -1922,6 +2198,8 @@ def run_battle(
         if should_stop and should_stop():
             return False
         time.sleep(0.15)
+    if web_resume_scene_pending(bot):
+        return "resume_state"
     # Focusing is coupled to an imminent game command. Merely observing a
     # paused game must never steal focus from the Web panel or another app.
     if not ensure_bound_game_foreground(bot):
@@ -1931,7 +2209,7 @@ def run_battle(
         logger.info("战术地图仍在安全收尾，暂不进入旧的战斗控制步骤")
         return "resume_state"
     if hasattr(bot, "vision"):
-        # Scene-to-action interlock: no reset, M, W, Q/E or tactical-map click
+        # Scene-to-action interlock: no reset, M, W, A/D or tactical-map click
         # is legal until a fresh frame still carries the multi-anchor battle
         # HUD.  This catches a login/port transition that occurred after the
         # outer observer made its decision.
@@ -2321,7 +2599,7 @@ def run_battle(
         synchronize = getattr(bot, "_resynchronize_forward_controls", None)
         if synchronize is not None and (not resume_motion_reasserted or not resume_existing):
             # The failed M-map attempt may have changed the actual game helm.
-            # Repair both engine and Q/E caches before any fallback command.
+            # Set the forward telegraph and release any automation-held rudder.
             synchronize()
             resume_motion_reasserted = True
         enable_center_route = getattr(bot, "enable_generic_center_route", None)
@@ -2342,16 +2620,16 @@ def run_battle(
     # that arrived during tactical-map setup and leak later commands.
     intervention = getattr(bot, "intervention", None)
     if preconfigured_autopilot and autopilot_set:
-        bot.last_movement_reason = "加载结束即建立自动航线，游戏自动航行已开启，禁止Q/E"
+        bot.last_movement_reason = "加载结束即建立自动航线，游戏自动航行已开启，禁止A/D"
         logger.info("进入战斗前已确认原生自动航行开启，不重复设置航点")
     elif resume_existing and autopilot_set:
-        bot.last_movement_reason = "已重新识别当前战斗，游戏自动航行仍开启，禁止Q/E"
-        logger.info("恢复当前战斗，确认原生自动航行仍开启，不发送W/Q/E")
+        bot.last_movement_reason = "已重新识别当前战斗，游戏自动航行仍开启，禁止A/D"
+        logger.info("恢复当前战斗，确认原生自动航行仍开启，不发送W/A/D")
     elif resume_existing and not dead_at_start:
         bot.last_movement_reason = "接续本局小地图驾驶，保留计时与航线，不重做开局"
         logger.info("恢复当前战斗，继续原有小地图驾驶")
     elif autopilot_set:
-        logger.info("进入战斗，已交由游戏自动航行驶向地图中心")
+        logger.info("进入战斗，已交由游戏自动航行驶向出生点镜像航点")
     else:
         bot.last_movement_reason = "自动航行设置失败，通用驾驶向地图中央接管"
         logger.warning("战术地图自动航行设置失败，通用驾驶向地图中央接管")
@@ -2465,6 +2743,8 @@ def run_battle(
                 last_progress = now
             time.sleep(0.15)
             continue
+        if web_resume_scene_pending(bot):
+            return "resume_state"
         if pause_observed:
             if not restore_game_foreground_after_pause(
                 bot, "自动暂停已解除"
@@ -2493,6 +2773,10 @@ def run_battle(
             # Focus activation is not a game command.  Do not mark it as an
             # injected key event, otherwise a player's first keyboard input
             # immediately after switching windows can be mistaken for ours.
+        ad_tick_started = (
+            time.monotonic() if getattr(bot, "generic_center_route_active", False)
+            and getattr(bot.gamepad, "held_rudder", False) is True else None
+        )
         try:
             tick_result = bot.combat_tick()
         except RuntimeError as error:
@@ -2521,7 +2805,7 @@ def run_battle(
                     "原生自动航行结束，小地图闭环驾驶接管；本局不再打开M地图"
                 )
             logger.info(
-                "原生自动航行已结束；本局不重开M地图，下一控制帧由Q/E接管"
+                "原生自动航行已结束；本局不重开M地图，下一控制帧由A/D接管"
             )
             continue
         last_analysis = getattr(bot, "last_analysis", None)
@@ -2554,7 +2838,10 @@ def run_battle(
         if progress and now - last_progress >= 1.0:
             progress(bot)
             last_progress = now
-        time.sleep(0.3)
+        # A/D uses a target period, not a fixed idle delay on top of capture
+        # and OCR. Slow frames already spent that budget; do not add 300 ms.
+        delay = 0.3 if ad_tick_started is None else max(0.03, 0.3 - (time.monotonic() - ad_tick_started))
+        time.sleep(delay)
     logger.info("战斗结束")
     return True
 
@@ -2653,27 +2940,19 @@ def opening_autopilot_target(
     retrying: bool = False,
     attempt_index: int = 0,
 ) -> tuple[float, float]:
-    """Choose a central waypoint shifted into the enemy half.
+    """Mirror own spawn point across map centre onto the enemy half.
 
-    The enemy side is the direction from spawn through map centre.  Keeping
-    the waypoint a fixed distance beyond centre avoids both the old short
-    centre click and far-edge routes that were prone to islands.
+    For corner, top/bottom and diagonal spawns the point-symmetric image sits
+    deep on the enemy side, past the central capture point.  Failed attempts
+    are blended back toward the centre, still on the enemy side, so a mirrored
+    point that landed on an island chain still has a safe fallback.
     """
     px, py = (float(player_normalized[0]), float(player_normalized[1]))
-    dx, dy = 0.5 - px, 0.5 - py
-    length = math.hypot(dx, dy)
-    if length < 1e-6:
-        return (0.5, 0.5)
     attempt = max(0, min(2, int(attempt_index)))
-    forward_offsets = (0.17, 0.20, 0.23)
-    lateral_offsets = (0.0, 0.035, -0.035)
-    forward = forward_offsets[attempt] + (0.02 if retrying else 0.0)
-    lateral = lateral_offsets[attempt]
-    unit_x, unit_y = dx / length, dy / length
-    return (
-        max(0.10, min(0.90, 0.5 + unit_x * forward - unit_y * lateral)),
-        max(0.10, min(0.90, 0.5 + unit_y * forward + unit_x * lateral)),
-    )
+    depth = (1.0, 0.62, 0.34)[attempt]
+    x = 0.5 + (0.5 - px) * depth
+    y = 0.5 + (0.5 - py) * depth
+    return (max(0.08, min(0.92, x)), max(0.08, min(0.92, y)))
 
 
 def _save_navigation_debug(bot: BattleBot, label: str, image) -> None:
@@ -2717,9 +2996,21 @@ def configure_opening_autopilot(
         return defer_setup()
     try:
         image = bot.vision.grab(bot.hwnd, allow_stale=True)
-        if classify_battle_continuity_screen(bot, image) != ScreenState.BATTLE:
-            setattr(bot, "_opening_autopilot_attempted", False)
-            return False
+        # A leftover tactical map can still be fading when setup starts, and
+        # the first frame after a round boundary may not classify as the
+        # battle HUD yet. Sampling a few frames avoids burning the whole
+        # round's autopilot budget on that transient transition.
+        for classify_attempt in range(3):
+            if classify_battle_continuity_screen(bot, image) == ScreenState.BATTLE:
+                break
+            if operation_paused(bot):
+                return defer_setup()
+            if classify_attempt == 2:
+                setattr(bot, "_opening_autopilot_attempted", False)
+                logger.info("自动航行配置前画面未确认战斗 HUD；重新识别场景")
+                return False
+            time.sleep(0.35)
+            image = bot.vision.grab(bot.hwnd, allow_stale=True)
         # Preparation exposes the HUD and M map before navigation is usable.
         # Require the actual match timer to advance before spending attempts.
         backend = getattr(getattr(bot, "distance_reader", None), "backend", None)
@@ -2769,7 +3060,7 @@ def configure_opening_autopilot(
         # the geometric centre and creating the short route reported by users.
         # The first HUD frame often arrives before the minimap ship marker is
         # rendered (especially after a port/roster transition).  Sampling for
-        # a few seconds avoids falling back to Q/E just because the marker was
+        # a few seconds avoids falling back to A/D just because the marker was
         # one frame late, while the surrounding battle interlock still aborts
         # immediately on a scene change or user pause.
         # Loading/roster transitions can leave the lower-right minimap
@@ -2830,6 +3121,8 @@ def configure_opening_autopilot(
         static_complete = False
         prefer_message_click = bool(getattr(bot, "_tactical_map_prefer_message_click", False))
         attempts_used = min(3, max(0, int(getattr(bot, "_tactical_map_attempts_used", 0))))
+        previous = getattr(bot, "_opening_autopilot_pending_target", None)
+        tried_targets = [previous] if attempts_used and previous is not None else []
 
         for route_attempt in range(attempts_used, 3):
             attempt_number = route_attempt + 1
@@ -2853,6 +3146,9 @@ def configure_opening_autopilot(
                 retrying=retrying,
                 attempt_index=route_attempt,
             )
+            # Keep the cursor off the map edges: a tooltip parked over the
+            # tactical map can hide the grid lines used to measure it.
+            center_game_cursor(bot.hwnd)
             toggle_map()
             acknowledge_automation_input(bot)
             # An accepted first M starts this battle's bounded three-attempt
@@ -2861,7 +3157,6 @@ def configure_opening_autopilot(
             setattr(bot, "_opening_autopilot_budget_active", True)
             setattr(bot, "_tactical_map_left_open", True)
             setattr(bot, "_tactical_map_attempts_used", attempt_number)
-            setattr(bot, "_opening_autopilot_pending_target", normalized_target)
             # Invalidate the previous battle's coastlines as soon as this
             # battle starts sampling M. Grid measurement can fail for all
             # three attempts; it must not preserve the old map through the
@@ -2870,6 +3165,17 @@ def configure_opening_autopilot(
                 begin_static_capture()
                 static_capture_started = True
             time.sleep(0.90)
+            # A zoomed tactical map shows only part of the grid, so its lines
+            # cannot be fitted and a normalized click would be wrong. Park the
+            # cursor in the middle (also dismissing edge tooltips) and zoom all
+            # the way out before sampling.
+            if center_game_cursor(bot.hwnd):
+                client = get_client_rect(bot.hwnd)
+                physical_scroll(client["left"] + client["width"] // 2,
+                                client["top"] + client["height"] // 2,
+                                -8, hwnd=bot.hwnd)
+                center_game_cursor(bot.hwnd)
+                time.sleep(0.40)
 
             tactical_static_frames = []
             open_confirmations = 0
@@ -2923,12 +3229,89 @@ def configure_opening_autopilot(
                 normalize_tactical_map_overlay(bot)
                 return False
             geometry = detect_tactical_map_geometry(latest_map)
+            land = reference_land(bot.vision, latest_map)
+            if geometry is None:
+                geometry = register_occluded_grid(latest_map, land)
+            if geometry is None and center_game_cursor(bot.hwnd):
+                # A cursor left on a map edge can keep a tooltip or a zoom
+                # widget over the very grid this measurement needs. Re-sample
+                # with the cursor parked in the middle before giving up.
+                logger.info("M 图格线暂未测出，鼠标移到画面中央后重新采样")
+                for _ in range(3):
+                    time.sleep(0.20)
+                    latest_map = bot.vision.grab(bot.hwnd, allow_stale=True)
+                    land = reference_land(bot.vision, latest_map)
+                    geometry = detect_tactical_map_geometry(latest_map)
+                    if geometry is None:
+                        geometry = register_occluded_grid(latest_map, land)
+                    if geometry is not None:
+                        logger.info("鼠标移到画面中央后 M 图格线测量成功")
+                        break
             if geometry is None:
                 _save_navigation_debug(bot, f"tactical_grid_unconfirmed_{attempt_number}", latest_map)
                 logger.warning("第 %s/3 次最新 M 图格线无法测量；不点击，安全关闭后重新采样", attempt_number)
                 if not normalize_tactical_map_overlay(bot):
                     return defer_setup()
                 continue
+            zones = getattr(bot, "_battle_capture_zone_layout", None) or opening_caps(
+                bot.vision, tactical_static_frames, player_normalized)
+            current = player_normalized
+            if land is not None:
+                mini = bot.vision.find_minimap(latest_map)
+                pose = bot.vision.find_player_pose_on_minimap(mini) if mini is not None else None
+                if pose is None:
+                    logger.info("M 图当前船位不可见，取消本次航段点击")
+                    if not normalize_tactical_map_overlay(bot):
+                        return defer_setup()
+                    continue
+                current = (pose.position[0]/mini.shape[1], pose.position[1]/mini.shape[0])
+                if math.dist(current, player_normalized) > .12:
+                    logger.info("M 图与战斗 HUD 船位不一致，不使用旧起点")
+                    if not normalize_tactical_map_overlay(bot):
+                        return defer_setup()
+                    continue
+            cap = select_cap(zones, current, player_normalized)
+            # The requested waypoint is the spawn mirror on the enemy side.
+            # The capture circle only supplies the water-mask radius and a
+            # reference point; it must never replace the mirror with the
+            # map-centre objective.
+            if cap:
+                logger.info(
+                    "M 图占领点 %s 仅作水面参考；航点保持出生点镜像 %s",
+                    tuple(round(v, 3) for v in cap["position"]),
+                    tuple(round(v, 3) for v in normalized_target),
+                )
+            safe = water_target(latest_map, geometry, land, current,
+                                normalized_target, cap_radius=cap["radius"] if cap else 0.)
+            leg = safe_leg(latest_map, geometry, land, current, safe) if safe else None
+            if leg and tried_targets and math.dist(current, leg) >= math.dist(current, tried_targets[-1]) - .012:
+                # Shorten the actual first leg, not the cap on the far side
+                # of an island. Check its clearance again before dispatch.
+                shorter = water_target(latest_map, geometry, land, current,
+                                       leg, tried=tried_targets, cap_radius=cap["radius"] if cap else 0.)
+                leg = safe_leg(latest_map, geometry, land, current, shorter) if shorter else None
+            if leg is None and safe is not None:
+                # The destination itself already passed the open-water test;
+                # only the straight line to it is blocked (islands near the
+                # spawn are deliberately excluded from the route planner's
+                # mask). The game's own autopilot lays its route around
+                # coastlines from any water click, so refusing the whole click
+                # here just strands the ship at the spawn on island-heavy
+                # maps and forces the A/D fallback for the entire battle.
+                logger.info("直达航段被岸线遮挡，改为已验证的水面终点 %s", safe)
+                leg = safe
+            if leg is None:
+                _save_navigation_debug(bot, f"tactical_no_water_{attempt_number}", latest_map)
+                logger.warning("第 %s/3 次目标或回退航点无足够水面净空，不点击", attempt_number)
+                if not normalize_tactical_map_overlay(bot):
+                    return defer_setup()
+                continue
+            logger.info("M 图目标%s %s，已核实水面航点 %s", "占领点" if cap else "敌方半区",
+                        normalized_target, safe)
+            intermediate = math.dist(leg, safe) > .012
+            if intermediate:
+                logger.info("直达航段穿过岸线安全余量；先到绕岛转向点 %s", leg)
+            normalized_target = leg
             local_x, local_y = tactical_map_local_point(
                 width, height, normalized_target, geometry=geometry,
             )
@@ -2982,6 +3365,10 @@ def configure_opening_autopilot(
             if not clicked:
                 logger.warning("第 %s/3 次航点点击未派发；更换偏移重试", attempt_number)
                 continue
+
+            tried_targets.append(normalized_target)
+            setattr(bot, "_opening_autopilot_pending_target", normalized_target)
+            setattr(bot, "_native_intermediate", normalized_target if intermediate else None)
 
             time.sleep(0.35)
             toggle_map()
@@ -3042,7 +3429,7 @@ def configure_opening_autopilot(
 
             if static_sampler is not None and not static_complete:
                 logger.warning("M 大地图静态层未完整确认；缺失项使用小地图多帧兜底")
-            target_label = f"地图中心偏敌方航点（第{attempt_number}次）"
+            target_label = f"出生点镜像航点（第{attempt_number}次）"
             try:
                 enable(target_label, target_normalized=normalized_target)
             except TypeError:
@@ -3065,7 +3452,7 @@ def configure_opening_autopilot(
             logger.warning("三次自动驾驶均失败且 M 图尚未安全收尾")
             return defer_setup()
         setattr(bot, "_tactical_map_attempted_this_battle", True)
-        logger.warning("自动驾驶三次尝试均未确认成功；切换 Q/E 驾驶兜底")
+        logger.warning("自动驾驶三次尝试均未确认成功；切换 A/D 驾驶兜底")
         return False
     except Exception as error:
         logger.exception("设置战术地图自动航行失败")
@@ -3286,7 +3673,7 @@ def collect_battle_rewards(bot, reader: ResultRewardReader, attempts: int = 18):
 
 
 def collect_rewards_before_navigation(
-    bot, reader, *, resume, on_retry, max_retries=3, attempts_per_retry=6,
+    bot, reader, *, resume, on_retry, on_confirmed=None, max_retries=3, attempts_per_retry=6,
 ):
     """Retry rewards without turning missing statistics into a failed plan.
 
@@ -3303,6 +3690,10 @@ def collect_rewards_before_navigation(
         confirmed, rewards, state = collect_battle_rewards(
             bot, reader, attempts=max(3, int(attempts_per_retry)),
         )
+        if confirmed:
+            if not pending and on_confirmed is not None:
+                on_confirmed()
+            pending = True
         if operation_paused(bot):
             bot.last_analysis = None
             time.sleep(0.25)
@@ -3315,7 +3706,6 @@ def collect_rewards_before_navigation(
             return confirmed, rewards, state
         if confirmed and rewards.recognized:
             return confirmed, rewards, state
-        pending = pending or confirmed
         if confirmed and rewards.outcome in {"victory", "defeat"}:
             outcomes.add(rewards.outcome)
         if state == ScreenState.SURVEY:
@@ -3458,7 +3848,7 @@ def return_to_port(
             refresh_game_window(bot)
             time.sleep(0.5)
             continue
-        state = classify_runtime_screen(bot, image)
+        state = classify_battle_continuity_screen(bot, image)
         backend = getattr(
             getattr(bot, "distance_reader", None), "backend", None
         )
@@ -3661,6 +4051,7 @@ def recover_current_scene(
     """
     previous_state = ScreenState.UNKNOWN
     consecutive = 0
+    previous_capture = None
     sample_count = max(1, int(attempts))
     required = max(1, int(stable_frames))
     trace = blockage_trace(bot, "scene_unknown")
@@ -3671,6 +4062,9 @@ def recover_current_scene(
             logger.info("[USER] 场景恢复暂停，不切窗口、不截取画面")
             return ScreenState.UNKNOWN
         if not ensure_capture_foreground(bot):
+            previous_state = ScreenState.UNKNOWN
+            consecutive = 0
+            previous_capture = None
             logger.info(
                 "恢复检查暂时无法激活游戏窗口 (%s/%s)",
                 attempt + 1,
@@ -3680,11 +4074,14 @@ def recover_current_scene(
             continue
         try:
             image = bot.vision.grab(bot.hwnd, allow_stale=True)
-            state = (
-                classify_battle_continuity_screen(bot, image)
-                if round_in_progress
-                else classify_runtime_screen(bot, image)
-            )
+            shape = getattr(image, "shape", ())
+            capture = (bot.hwnd, tuple(shape[:2]))
+            if previous_capture is not None and capture != previous_capture:
+                logger.info("恢复检查时游戏窗口或截图尺寸变化，重新累计确认帧")
+                previous_state = ScreenState.UNKNOWN
+                consecutive = 0
+            previous_capture = capture
+            state = classify_battle_continuity_screen(bot, image)
             backend = getattr(
                 getattr(bot, "distance_reader", None), "backend", None
             )
@@ -3750,13 +4147,16 @@ def recover_current_scene(
             consecutive = 1
 
         if state != ScreenState.UNKNOWN and consecutive >= required:
+            if operation_paused(bot):
+                return ScreenState.UNKNOWN
             finish_blockage_trace(bot, "scene_unknown", image, state, attempt=attempt + 1)
             if state in {ScreenState.BATTLE, ScreenState.PORT, ScreenState.RESULTS}:
                 bot._unknown_overlay_escape_attempts = 0
             logger.info(
-                "恢复检查连续 %s 帧确认当前场景: %s",
+                "恢复检查连续 %s 帧确认当前场景: %s | 客户区=%s",
                 consecutive,
                 state.value,
+                "x".join(map(str, reversed(previous_capture[1]))) or "未知",
             )
             return state
 
@@ -3883,7 +4283,7 @@ def wait_for_web_resume(
 
     web_paused = limits.pause_requested()
     key_paused = keyboard_paused()
-    if not web_paused and not key_paused:
+    if not web_paused and not key_paused and not web_resume_scene_pending(bot):
         return ResumeGateResult(allowed=True, resumed=False)
     initially_web_paused = web_paused
     trigger = str(getattr(intervention, "last_trigger", ""))
@@ -3896,17 +4296,18 @@ def wait_for_web_resume(
         if trigger == "background_mouse"
         else "用户键盘介入"
     )
-    logger.info("[USER] %s；冻结自动流程并保留舰船操纵状态", source)
-    reporter.update(
-        "paused",
-        f"{source}，暂停下发新系统指令",
-        paused_by_user=True,
-        manual_intervention_latched=bool(
-            web_paused or (intervention is not None and intervention.latched)
-        ),
-        movement_mode="manual_pause",
-        movement_reason="保持现有船速与舵位；5秒静默后自动恢复，持续20秒后回到游戏静默恢复或点击网页继续",
-    )
+    if web_paused or key_paused:
+        logger.info("[USER] %s；冻结自动流程并保留舰船操纵状态", source)
+        reporter.update(
+            "paused",
+            f"{source}，暂停下发新系统指令",
+            paused_by_user=True,
+            manual_intervention_latched=bool(
+                web_paused or (intervention is not None and intervention.latched)
+            ),
+            movement_mode="manual_pause",
+            movement_reason="保持现有船速与舵位；5秒静默后自动恢复，持续20秒后回到游戏静默恢复或点击网页继续",
+        )
     window_missing_reported = False
     foreground_retry_reported = False
     latch_reported = bool(
@@ -3920,6 +4321,7 @@ def wait_for_web_resume(
         if not web_paused and not key_paused:
             resumed_by_web = bool(
                 initially_web_paused
+                or web_resume_scene_pending(bot)
                 or (
                     intervention is not None
                     and getattr(intervention, "resumed_from_web", False)
@@ -4012,6 +4414,8 @@ def wait_for_web_resume(
         # A user may have changed ship/mode while paused. Keep this dirty
         # across battle/loading/result recovery until a verified port entry.
         bot._port_recheck_required = True
+    if web_resume_scene_pending(bot):
+        intervention.resume_scene_pending = False
     logger.info("[SYSTEM] %s，开始重新识别当前画面并接续原流程", resume_source)
     reporter.update(
         resume_state,
@@ -4140,23 +4544,26 @@ def run():
     reporter.update("entering_game", "正在识别当前游戏场景" if limits.resuming else "游戏已启动，正在等待港口界面")
     screen_timeout = float(os.environ.get("WOWS_GAME_SCREEN_TIMEOUT", "300"))
     initial_frame, initial_state = None, ScreenState.UNKNOWN
-    if limits.resuming:
+    resume_preflight = limits.resuming or startup_resume_gate.resumed
+    if resume_preflight:
         # A continued task may already be in combat. Observe the live page
         # before any startup recovery clicks or port-only setup.
         initial_state = recover_current_scene(
             bot, attempts=6, stable_frames=2, poll_interval=0.2,
+            round_in_progress=limits.initial_round_stage in {"entering", "active"},
         )
         logger.info("接续任务即时场景判定: %s", initial_state.value)
-    if initial_state not in {ScreenState.PORT, ScreenState.BATTLE, ScreenState.RESULTS}:
+    else:
         initial_frame, initial_state = wait_for_recognized_screen(
             bot,
             timeout=screen_timeout,
+            login_ad_stage="before_reward",
         )
     if limits.stop_requested():
         reporter.update("stopped", "已按用户要求安全停止")
         shutdown_bot(bot)
         return 0
-    if initial_state == ScreenState.DAILY_REWARD:
+    if not resume_preflight and initial_state == ScreenState.DAILY_REWARD:
         reporter.update(
             "preparing",
             "检测到每日登录奖励，正在领取后返回港口",
@@ -4164,36 +4571,26 @@ def run():
         backend = getattr(
             getattr(bot, "distance_reader", None), "backend", None
         )
-        if claim_daily_reward(
+        claimed = claim_daily_reward(
             bot.hwnd,
             initial_frame,
             backend=backend,
             should_abort=lambda: operation_paused(bot),
             confirm_action=getattr(bot.gamepad, "confirm", None),
             close_action=getattr(bot.gamepad, "escape", None),
-        ):
+        )
+        if claimed:
+            bot._login_daily_reward_seen = True
             time.sleep(1.0)
-        # Re-enter the scene loop even if the first click was not confirmed:
-        # return_to_port re-captures the page, retries a still-visible reward,
-        # and uses the global Esc rule for the post-claim/unknown overlay.
-        return_to_port(bot, attempts=4)
+        else:
+            # Keep the fixed reward retry logic; ads are handled separately.
+            return_to_port(bot, attempts=4)
         initial_frame, initial_state = wait_for_recognized_screen(
             bot,
-            timeout=min(screen_timeout, 30.0),
+            timeout=min(screen_timeout, 90.0),
+            login_ad_stage="after_reward",
         )
-    if initial_state == ScreenState.UNKNOWN:
-        reporter.update(
-            "recovering",
-            "启动时页面未知，正在安全重识别已知界面",
-            safety_state="armed",
-            calibration_valid=True,
-        )
-        if not limits.resuming and return_to_port(bot, attempts=3):
-            initial_frame, initial_state = wait_for_recognized_screen(
-                bot,
-                timeout=min(screen_timeout, 30.0),
-            )
-    if initial_state == ScreenState.UNKNOWN:
+    if not resume_preflight and initial_state == ScreenState.UNKNOWN:
         reporter.update(
             "failed",
             "启动前无法可靠识别游戏画面",
@@ -4204,7 +4601,8 @@ def run():
         shutdown_bot(bot)
         return 2
 
-    reporter.update("preparing", "正在执行港口画面与输入自动自检")
+    reporter.update("preparing", "正在复核游戏画面与控制状态")
+    resume_unknown_since = None
     while True:
         preflight_resume_gate = wait_for_web_resume(
             limits,
@@ -4223,49 +4621,59 @@ def run():
                 "recovering",
                 "启动自检暂停已解除，正在重新识别当前阶段",
             )
-            initial_frame, initial_state = wait_for_recognized_screen(
-                bot,
-                timeout=min(screen_timeout, 30.0),
+            resume_preflight = True
+            initial_state = ScreenState.UNKNOWN
+        if resume_preflight and initial_state == ScreenState.UNKNOWN:
+            initial_state = recover_current_scene(
+                bot, attempts=6, stable_frames=2, poll_interval=0.2,
+                round_in_progress=limits.initial_round_stage in {"entering", "active"},
             )
-            if initial_state == ScreenState.DAILY_REWARD:
-                backend = getattr(
-                    getattr(bot, "distance_reader", None), "backend", None
-                )
-                if claim_daily_reward(
-                    bot.hwnd,
-                    initial_frame,
-                    backend=backend,
-                    should_abort=lambda: operation_paused(bot),
-                    confirm_action=getattr(bot.gamepad, "confirm", None),
-                    close_action=getattr(bot.gamepad, "escape", None),
-                ):
-                    time.sleep(1.0)
-                return_to_port(bot, attempts=4)
-                # Re-enter the same pause-aware recognition path. No stale
-                # DAILY_REWARD state is passed into the input preflight.
-                continue
             if initial_state == ScreenState.UNKNOWN:
                 if operation_paused(bot):
                     continue
+                if resume_unknown_since is None:
+                    resume_unknown_since = time.monotonic()
+                elif time.monotonic() - resume_unknown_since >= 180.0:
+                    reporter.update(
+                        "failed",
+                        "暂停恢复后持续无法识别游戏画面",
+                        error="resume_preflight_screen_unknown",
+                        safety_state="blocked",
+                    )
+                    shutdown_bot(bot)
+                    return 2
                 logger.warning("暂停恢复后页面仍未知；保持任务并继续识别")
                 reporter.update(
                     "recovering",
                     "暂停恢复后页面暂未识别，任务保持运行并继续重试",
                     error="preflight_scene_retrying",
                 )
+                if getattr(bot, "_unknown_overlay_escape_attempts", 0) < 3:
+                    # This path only closes an overlay with a verified corner
+                    # hint. The next pass still requires two fresh scene votes.
+                    dismiss_unknown_overlay(bot, attempts=1)
                 time.sleep(1.0)
                 continue
+            resume_unknown_since = None
         try:
             calibration = automatic_input_preflight(
                 bot,
                 title,
                 rect,
                 initial_state,
+                observe_only=resume_preflight,
             )
             break
         except (SafetyFault, CaptureFault) as error:
             if operation_paused(bot) or limits.pause_requested():
                 logger.info("[USER] 启动自检期间发生暂停；保留任务，恢复后重识别")
+                resume_preflight = True
+                initial_state = ScreenState.UNKNOWN
+                continue
+            if resume_preflight and isinstance(error, CaptureFault):
+                logger.info("续跑自检画面暂不可用，保留进度并重新识别: %s", error)
+                initial_state = ScreenState.UNKNOWN
+                time.sleep(0.5)
                 continue
             logger.error("自动自检失败: %s", error)
             reporter.update(
@@ -4309,21 +4717,24 @@ def run():
     daily_reward_failures = 0
     # Once matchmaking/loading/battle has been committed, PORT is not allowed
     # to start selection again until settlement positively closes this round.
-    round_in_progress = False
-    round_entry_pending = False
+    restored_stage = limits.initial_round_stage if limits.resuming else "idle"
+    round_in_progress = restored_stage in {"active", "settled"}
+    round_entry_pending = restored_stage == "entering"
     # A stable result page is the only boundary that permits a later PORT to
     # close the round. Keep this evidence across pauses because the player may
     # press Return to Port before reward OCR resumes.
-    round_result_seen = False
+    round_result_seen = restored_stage == "settled"
     plan_completed = False
-    if limits.resuming and initial_state == ScreenState.BATTLE:
+    if resume_preflight and initial_state == ScreenState.BATTLE and not round_result_seen:
         # This bot object is new, but the game match is not. Initialise local
         # diagnostics once without sending helm input, and then use the
         # existing-battle path (which never opens M to overwrite a live route).
         bot.reset(preserve_movement=True)
         setattr(bot, "_round_control_initialized", True)
         round_in_progress = True
+        round_entry_pending = False
         ship_locked = True
+        reporter.checkpoint_round("active")
         logger.info("接续时仍处于战斗 HUD；保留局内驾驶，立即进入场景循环")
 
     def should_stop():
@@ -4391,6 +4802,15 @@ def run():
                 # valid continuation and may close this exact round once.
                 round_in_progress=(round_locked and not round_result_seen),
             )
+            if (current_scene == ScreenState.UNKNOWN and not round_locked
+                    and not ship_locked and completed_rounds == 0):
+                stage = ("after_reward" if getattr(bot, "_login_daily_reward_seen", False)
+                         else "before_reward")
+                logger.info("首次入局前页面未知，等待%s广告恢复", stage)
+                _frame, current_scene = wait_for_recognized_screen(
+                    bot, timeout=90.0, login_ad_stage=stage)
+                if current_scene == ScreenState.UNKNOWN:
+                    raise RuntimeError("登录广告长时间未恢复到已知页面；已停止自动按键，请手动回到港口")
             if current_scene != ScreenState.BATTLE:
                 observe_battle_phase(bot, None, current_scene)
             if round_result_seen and current_scene in {
@@ -4407,14 +4827,9 @@ def run():
                     settlement_confirmed=round_result_seen,
                 )
                 closed_round = current_round
-                finalize_round_diagnostics(
-                    bot,
-                    closed_round,
-                    outcome="unknown",
-                )
                 round_result_seen = False
-                round_entry_pending = False
-                round_in_progress = True
+                round_entry_pending = current_scene == ScreenState.LOADING
+                round_in_progress = not round_entry_pending
                 ship_locked = True
                 setattr(bot, "_round_control_initialized", False)
                 current_round = completed_rounds + 1
@@ -4428,6 +4843,7 @@ def run():
                     "已确认上一局结算并进入新战斗；上一局已计数，正在接续当前局",
                     current_round=current_round,
                     completed_rounds=completed_rounds,
+                    round_stage=("active" if current_scene == ScreenState.BATTLE else "entering"),
                     rewards_status=(
                         "skipped" if limits.quick_battle else "unrecognized"
                     ),
@@ -4435,6 +4851,7 @@ def run():
                     last_rewards={},
                     last_outcome="unknown",
                 )
+                finalize_round_diagnostics(bot, closed_round, outcome="unknown")
                 if user_stop_requested() or limits.schedule_reached(
                     completed_rounds,
                     started_at,
@@ -4538,7 +4955,13 @@ def run():
                     close_action=getattr(bot.gamepad, "escape", None),
                 ):
                     daily_reward_failures = 0
+                    bot._login_daily_reward_seen = True
                     time.sleep(1.0)
+                    # The reward page has its own fixed controls. A later ad
+                    # is inspected by the login-only observer on the next
+                    # lifecycle pass, never by generic port Esc recovery.
+                    port_configured = False
+                    continue
                 else:
                     daily_reward_failures += 1
                     logger.warning(
@@ -4581,12 +5004,11 @@ def run():
                 preparation_failures = 0
                 continue
             elif current_scene == ScreenState.RESULTS:
-                if not (
-                    round_in_progress
-                    or round_entry_pending
-                    or round_result_seen
-                ):
+                if not (round_in_progress or round_result_seen):
+                    # After pressing Continue, the prior result can still be
+                    # visible. A queued click alone does not prove a new round.
                     round_entry_pending = False
+                    reporter.checkpoint_round("idle")
                     logger.info("当前结算页不属于已进入的新战斗：不重复计数，返回港口")
                     return_to_port(bot, attempts=3, post_battle_context=True)
                     port_configured = False
@@ -4594,6 +5016,7 @@ def run():
                 round_entry_pending = False
                 round_in_progress = True
                 round_result_seen = True
+                reporter.checkpoint_round("settled")
                 logger.info("已确认本组战斗的结算页：保留页面，先执行收益 OCR")
                 prepared = True
                 result_ready = True
@@ -4606,11 +5029,6 @@ def run():
                     completed_rounds = count_settled_battle_for_plan(
                         completed_rounds,
                         settlement_confirmed=round_result_seen,
-                    )
-                    finalize_round_diagnostics(
-                        bot,
-                        current_round,
-                        outcome="unknown",
                     )
                     round_in_progress = False
                     round_entry_pending = False
@@ -4625,6 +5043,7 @@ def run():
                         "已确认本局结算并回到港口；本局已计数，收益记为未识别",
                         current_round=current_round,
                         completed_rounds=completed_rounds,
+                        round_stage="idle",
                         rewards_status=(
                             "skipped" if limits.quick_battle else "unrecognized"
                         ),
@@ -4634,6 +5053,7 @@ def run():
                         last_rewards={},
                         last_outcome="unknown",
                     )
+                    finalize_round_diagnostics(bot, current_round, outcome="unknown")
                     if should_stop():
                         manually_stopped = user_stop_requested()
                         plan_completed = not manually_stopped
@@ -4666,11 +5086,6 @@ def run():
                     # the plan silently loses a round and re-enters a port
                     # while still holding the old round lock.
                     completed_rounds = max(0, int(completed_rounds)) + 1
-                    finalize_round_diagnostics(
-                        bot,
-                        current_round,
-                        outcome="unknown",
-                    )
                     round_in_progress = False
                     round_entry_pending = False
                     round_result_seen = False
@@ -4685,6 +5100,7 @@ def run():
                         "已确认回到港口；本局按完成计入，收益/胜负未知",
                         current_round=current_round,
                         completed_rounds=completed_rounds,
+                        round_stage="idle",
                         rewards_status=(
                             "skipped" if limits.quick_battle else "unrecognized"
                         ),
@@ -4694,6 +5110,7 @@ def run():
                         last_rewards={},
                         last_outcome="unknown",
                     )
+                    finalize_round_diagnostics(bot, current_round, outcome="unknown")
                     if should_stop():
                         manually_stopped = user_stop_requested()
                         plan_completed = not manually_stopped
@@ -4717,14 +5134,15 @@ def run():
                         )
                         return 0
                     continue
-                # Select/configure the ship only once per task.  After a
-                # confirmed battle entry the ship lock is authoritative for
-                # later rounds; the port path then only starts the next match.
+                # Avoid moving the carousel again after a confirmed entry,
+                # but every port entry still verifies the live mode and ship.
+                round_entry_pending = False
+                reporter.checkpoint_round("idle")
                 configured_this_attempt = not ship_locked or bool(
                     getattr(bot, "_port_recheck_required", False)
                 )
                 if not configured_this_attempt:
-                    logger.info("本任务舰船已锁定：本轮港口只进入战斗，不重新选船或滚动舰船栏")
+                    logger.info("本任务舰船已锁定：先只读复核当前模式和舰名，不滚动舰船栏")
                 try:
                     battle_queued = prepare_battle(
                         bot,
@@ -4741,6 +5159,7 @@ def run():
                     # classification is treated as unsafe. This specifically
                     # covers a user pause during wait_for_battle().
                     round_entry_pending = True
+                    reporter.checkpoint_round("entering")
                 prepared = battle_queued and wait_for_battle(
                     bot,
                     should_stop=should_stop,
@@ -4767,6 +5186,10 @@ def run():
             if not prepared:
                 if should_stop():
                     break
+                if getattr(bot, "_login_reward_just_claimed", False):
+                    bot._login_reward_just_claimed = False
+                    port_configured = False
+                    continue
                 intervention = getattr(bot, "intervention", None)
                 preparation_paused = bool(
                     intervention is not None
@@ -4796,6 +5219,7 @@ def run():
                 if recovered_state == ScreenState.BATTLE:
                     round_entry_pending = False
                     round_in_progress = True
+                    reporter.checkpoint_round("active")
                     round_result_seen = False
                     ship_locked = True
                     logger.info("准备恢复确认已在战斗中，下一循环直接接管")
@@ -4828,6 +5252,7 @@ def run():
                             round_entry_pending = False
                             round_in_progress = True
                             round_result_seen = False
+                            reporter.checkpoint_round("active")
                             ship_locked = True
                             logger.info("加载恢复已确认 HUD，下一循环直接进入战斗")
                             continue
@@ -4885,6 +5310,7 @@ def run():
                     "战斗已开始，等待闭环反馈",
                     current_round=current_round,
                     completed_rounds=completed_rounds,
+                    round_stage="active",
                     safety_state="armed",
                     calibration_valid=True,
                     movement_verified=False,
@@ -5009,6 +5435,7 @@ def run():
                     minimap_islands=[]
                     if analysis is None
                     else analysis.minimap_islands,
+                    minimap_trail=[list(point) for point in getattr(active_bot, "_minimap_trail", ())],
                     navigation_source="unknown"
                     if analysis is None
                     else analysis.navigation_source,
@@ -5137,6 +5564,8 @@ def run():
                         "quick_ended" if limits.quick_battle else True
                     )
                     battle_recovery_failures = 0
+                    round_result_seen = True
+                    reporter.checkpoint_round("settled")
                     logger.info("恢复场景已是结算页，直接进入收益统计")
                 elif recovered_state == ScreenState.SURVEY:
                     dismiss_current_battle_survey(bot)
@@ -5198,6 +5627,7 @@ def run():
                     round_in_progress = False
                     round_entry_pending = False
                     round_result_seen = False
+                    reporter.checkpoint_round("idle")
                     setattr(bot, "_round_control_initialized", False)
                     port_configured = False
                     logger.info("战斗超时保护：已返回港口，本局不计数，继续执行计划")
@@ -5316,11 +5746,6 @@ def run():
                     quick_round_counted = True
                     quick_counted_round_start = current_round_start
                     quick_closure_failures = 0
-                    finalize_round_diagnostics(
-                        bot,
-                        current_round,
-                        outcome="quick_battle",
-                    )
                     logger.info(
                         "快速战斗已确认离开，本局计入计划进度: %s",
                         completed_rounds,
@@ -5338,11 +5763,14 @@ def run():
                     ),
                     current_round=current_round,
                     completed_rounds=completed_rounds,
+                    round_stage="idle",
                     rewards_status="skipped",
                     rewards_round=0,
                     last_rewards={},
                     last_outcome="unknown",
                 )
+                if not already_counted:
+                    finalize_round_diagnostics(bot, current_round, outcome="quick_battle")
                 if should_stop():
                     manually_stopped = user_stop_requested()
                     plan_completed = not manually_stopped
@@ -5390,6 +5818,7 @@ def run():
                     )
                 if queued:
                     round_entry_pending = True
+                    reporter.checkpoint_round("entering")
                     reporter.update(
                         "requeueing",
                         "快速战斗不统计收益，已点击继续战斗进入下一局",
@@ -5405,6 +5834,7 @@ def run():
                     ):
                         round_entry_pending = False
                         round_in_progress = True
+                        reporter.checkpoint_round("active")
                         ship_locked = True
                         continue
                     logger.warning("快速续局已点击，但新一局 HUD 尚未确认；重新识别")
@@ -5465,12 +5895,26 @@ def run():
                 last_rewards={},
                 last_outcome="unknown",
             )
+            reward_scene_recheck = False
+
+            def reward_retry_allowed():
+                nonlocal reward_scene_recheck
+                if user_stop_requested():
+                    return False
+                gate = wait_for_web_resume(limits, reporter, bot, resume_state="collecting_rewards")
+                reward_scene_recheck = bool(gate and gate.resumed)
+                return bool(gate) and not reward_scene_recheck
+
+            def remember_settlement():
+                nonlocal round_result_seen
+                round_result_seen = True
+                reporter.checkpoint_round("settled")
+
             settlement = collect_rewards_before_navigation(
                 bot,
                 reward_reader,
-                resume=lambda: not user_stop_requested() and bool(wait_for_web_resume(
-                    limits, reporter, bot, resume_state="collecting_rewards",
-                )),
+                resume=reward_retry_allowed,
+                on_confirmed=remember_settlement,
                 on_retry=lambda: reporter.update(
                     "collecting_rewards",
                     "收益尚未可靠识别，正在重试；仍未识别时将保存截图并继续计划",
@@ -5483,11 +5927,14 @@ def run():
                 ),
             )
             if settlement is None:
+                if reward_scene_recheck:
+                    continue
                 break
             result_confirmed, rewards, post_battle_state = settlement
             if not result_confirmed:
-                if getattr(bot, "_settlement_recovery_pending", False):
+                if round_result_seen or getattr(bot, "_settlement_recovery_pending", False):
                     round_result_seen = True
+                    reporter.checkpoint_round("settled")
                     logger.warning("结算读取后页面已变化；保持当前局，下一循环重新识别")
                     reporter.update(
                         "recovering",
@@ -5513,6 +5960,7 @@ def run():
                 )
                 if post_battle_state == ScreenState.BATTLE:
                     round_result_seen = False
+                    reporter.checkpoint_round("active")
                     logger.info("战斗仍在进行，下一循环继续当前战斗")
                     # collect_battle_rewards closed the async OCR service while
                     # the settlement page was still not confirmed; this same
@@ -5537,6 +5985,9 @@ def run():
             if not round_result_seen:
                 round_result_seen = True
                 logger.info("结算页已由收益 OCR 稳定确认；闭合当前战斗周期")
+            completed_rounds = count_settled_battle_for_plan(
+                completed_rounds, settlement_confirmed=True,
+            )
             if rewards.recognized:
                 logger.info(
                     "本局收益: 银币=%s 舰船经验=%s 全局经验=%s (%s)",
@@ -5550,6 +6001,7 @@ def run():
                     "本局收益已自动统计",
                     current_round=current_round,
                     completed_rounds=completed_rounds,
+                    round_stage="idle",
                     rewards_status="recognized",
                     rewards_round=current_round,
                     last_rewards=rewards.resource_values(),
@@ -5562,15 +6014,12 @@ def run():
                     "本局结算已确认，收益未识别，继续执行计划",
                     current_round=current_round,
                     completed_rounds=completed_rounds,
+                    round_stage="idle",
                     rewards_status="unrecognized",
                     rewards_round=current_round,
                     last_rewards={},
                     last_outcome=rewards.outcome,
                 )
-            completed_rounds = count_settled_battle_for_plan(
-                completed_rounds,
-                settlement_confirmed=(result_confirmed and round_result_seen),
-            )
             finalize_round_diagnostics(
                 bot,
                 current_round,
@@ -5671,6 +6120,7 @@ def run():
                 should_abort=lambda: operation_paused(bot),
             ):
                 round_entry_pending = True
+                reporter.checkpoint_round("entering")
                 if wait_for_battle(
                     bot,
                     should_stop=should_stop,
@@ -5679,6 +6129,7 @@ def run():
                 ):
                     round_entry_pending = False
                     round_in_progress = True
+                    reporter.checkpoint_round("active")
                     continue
                 if should_stop():
                     break
@@ -5698,10 +6149,12 @@ def run():
                 if recovered_state == ScreenState.BATTLE:
                     round_entry_pending = False
                     round_in_progress = True
+                    reporter.checkpoint_round("active")
                     ship_locked = True
                     logger.info("下一局 HUD 已确认，下一循环重新确认场景后接管")
                 elif recovered_state == ScreenState.RESULTS:
                     round_entry_pending = False
+                    reporter.checkpoint_round("idle")
                     return_to_port(
                         bot, attempts=2, post_battle_context=True
                     )

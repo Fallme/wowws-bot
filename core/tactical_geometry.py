@@ -144,7 +144,7 @@ def _supported_row_groups(horizontal, vertical, height, scale):
     return groups
 
 
-def _measure_tactical_map_geometry(image, *, minimum_line_ratio=.15):
+def _measure_tactical_map_geometry(image, *, minimum_line_ratio=.15, coastline_registration=False):
     """Return a measured large 10x10 grid, never a guessed central crop.
 
     Both axes need at least eight repeated lines including the outer borders.
@@ -230,7 +230,7 @@ def _measure_tactical_map_geometry(image, *, minimum_line_ratio=.15):
                 border_tolerance = max(3.0, grid_height * .025)
                 outer_sides = ((selected[0], quad[0][1], quad[3][1]),
                                (selected[-1], quad[1][1], quad[2][1]))
-                if not any(model[3] <= edge_top + border_tolerance
+                if not coastline_registration and not any(model[3] <= edge_top + border_tolerance
                            and abs(model[4] - edge_bottom) <= border_tolerance
                            for model, edge_top, edge_bottom in outer_sides):
                     continue
@@ -279,10 +279,44 @@ def _measure_tactical_map_geometry(image, *, minimum_line_ratio=.15):
             # Only a measured repeated column family can justify this one
             # extra pass. Longer segments remove snow/HUD fragments; every
             # geometric and complete-border gate above remains mandatory.
-            return _measure_tactical_map_geometry(image, minimum_line_ratio=.25)
+            return _measure_tactical_map_geometry(image, minimum_line_ratio=.25, coastline_registration=coastline_registration)
         return None
     except (cv2.error, ValueError, ZeroDivisionError):
         return None
+
+
+def register_occluded_grid(image, minimap_land):
+    """An incomplete outside border requires independent, distributed coast agreement."""
+    if minimap_land is None or not minimap_land.any():
+        return None
+    candidate = _measure_tactical_map_geometry(image, coastline_registration=True)
+    if candidate is None or min(candidate.matched_rows, candidate.matched_columns) < 9:
+        return None
+    size = minimap_land.shape[0]
+    hsv = cv2.cvtColor(cv2.resize(candidate.rectify(image), (size, size)), cv2.COLOR_BGR2HSV)
+    # Overcast layouts render land in a desaturated slate-green (S≈30), which
+    # the saturated-brown range misses entirely and makes a correctly measured
+    # grid fail coastline agreement.  Accept either range; a wrong grid still
+    # fails both, because agreement is measured against the resident minimap.
+    strict_land = cv2.inRange(hsv, (8, 40, 30), (77, 255, 255)) != 0
+    tolerant_land = cv2.inRange(hsv, (8, 20, 25), (77, 255, 255)) != 0
+    small = minimap_land != 0
+
+    def agrees(mask):
+        both, either = mask & small, mask | small
+        return (
+            .04 <= both.mean() <= .55
+            and both.sum() >= .58 * either.sum()
+        )
+
+    if not (agrees(strict_land) or agrees(tolerant_land)):
+        return None
+    land = tolerant_land if agrees(tolerant_land) else strict_land
+    both = land & small
+    half = size//2
+    if sum(both[y:y+half, x:x+half].mean() >= .025 for y in (0, half) for x in (0, half)) < 3:
+        return None
+    return candidate
 
 
 def detect_tactical_map_geometry(image):
