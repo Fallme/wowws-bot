@@ -772,6 +772,18 @@ def restore_game_foreground_after_pause(bot: BattleBot, source: str) -> bool:
     if operation_paused(bot):
         logger.info("[USER] 暂停解除时检测到新的用户操作，刷新暂停时间，不切前台")
         return False
+    if "网页" not in source:
+        # Never pull the game in front of the player. The pause ends on its
+        # own only once they are already back in the game window.
+        try:
+            foreground = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+        except Exception:
+            foreground = 0
+        if foreground != int(getattr(bot, "hwnd", 0) or 0):
+            logger.info("[SYSTEM] %s；等待用户回到游戏，不抢前台", source)
+            return False
+        logger.info("[SYSTEM] 用户已在游戏中，恢复控制")
+        return True
     logger.info("[SYSTEM] %s，尝试恢复《战舰世界》前台", source)
     if ensure_bound_game_foreground(bot):
         logger.info("[SYSTEM] 游戏前台已恢复，下一步重新识别当前场景")
@@ -2453,6 +2465,15 @@ def run_battle(
                         bot._opening_autopilot_preconfigured = True
                         bot._opening_autopilot_retry_pending = False
                     logger.info("接续时确认游戏内自动驾驶仍启用；不发送 W 或覆盖原航线")
+                    try:
+                        if tactical_map_is_open(bot, control_frame):
+                            toggle_close = getattr(bot.gamepad, "toggle_tactical_map", None)
+                            if toggle_close is not None and not operation_paused(bot):
+                                toggle_close()
+                                setattr(bot, "_tactical_map_left_open", False)
+                                logger.info("接续时战术地图仍打开，已按 M 关闭恢复视野")
+                    except Exception:
+                        logger.debug("接续关闭战术地图失败", exc_info=True)
         # The first HUD frame can appear before the game accepts movement
         # input. wait_for_battle may have sent W during that narrow transition
         # and advanced the controller cache even though the in-game telegraph
@@ -2463,6 +2484,10 @@ def run_battle(
             getattr(bot, "opening_autopilot_active", False)
             and not abandoned_native_route
         )
+        if resume_existing and getattr(bot, "opening_autopilot_active", False):
+            # A pause does not end the route. Never re-send W (which cancels
+            # the game's own autopilot) just because one HUD frame missed it.
+            autopilot_visible = True
         if not autopilot_visible and not dead_at_start:
             # Resuming must update the helm model as well as the key cache.
             resynchronize = (
@@ -2573,6 +2598,27 @@ def run_battle(
             and not getattr(bot, "native_autopilot_abandoned", False)
             and getattr(bot, "opening_autopilot_active", False)
         )
+        if (
+            not autopilot_set
+            and resume_existing
+            and not abandoned_native_route
+        ):
+            # Resuming without a live route: early in the match (<= 3 min)
+            # rebuild the native route; later, drive with A/D.
+            clock = getattr(bot, "_last_battle_clock_seconds", None)
+            elapsed = (1200 - float(clock)) if isinstance(clock, (int, float)) else None
+            if elapsed is not None and 0 <= elapsed <= 180:
+                logger.info("接续时自动驾驶未开启，开局 %.0f 秒，重新设置航点", elapsed)
+                autopilot_set = (
+                    configure_opening_autopilot(bot)
+                    if should_stop is None
+                    else configure_opening_autopilot(bot, should_stop=should_stop)
+                )
+            elif elapsed is not None:
+                logger.info("接续时自动驾驶未开启且已开战 %.0f 秒，改用闭环驾驶", elapsed)
+                enable_center = getattr(bot, "enable_generic_center_route", None)
+                if enable_center is not None:
+                    enable_center("接续较晚，自动驾驶未开启，交闭环驾驶")
         if (
             not autopilot_set
             and not resume_existing
@@ -3383,8 +3429,8 @@ def configure_opening_autopilot(
             mirror = (1.0 - spawn[0], 1.0 - spawn[1])
             pull = .45
             normalized_target = (
-                max(.08, min(.92, mirror[0] + (.5 - mirror[0]) * pull)),
-                max(.08, min(.92, mirror[1] + (.5 - mirror[1]) * pull)),
+                max(.28, min(.72, mirror[0] + (.5 - mirror[0]) * pull)),
+                max(.28, min(.72, mirror[1] + (.5 - mirror[1]) * pull)),
             )
             logger.info(
                 "敌方侧航点 %s = 出生%s镜像 %s 向中心收缩 %d%%",
