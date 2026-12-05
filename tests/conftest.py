@@ -7,3 +7,9 @@ import pytest
 def _no_frame_monitor(monkeypatch):
     """Tests patch time.monotonic; the 2 Hz sampler thread would consume it."""
     monkeypatch.setenv("WOWS_FRAME_MONITOR", "0")
+
+@pytest.fixture(autouse=True)
+def _three_map_attempts(monkeypatch):
+    """Tests pin the historic three M-map attempts; production uses six."""
+    import main
+    monkeypatch.setattr(main, "TACTICAL_MAP_MAX_ATTEMPTS", 3)

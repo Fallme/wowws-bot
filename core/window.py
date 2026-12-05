@@ -439,11 +439,13 @@ def ensure_game_window_foreground(hwnd) -> bool:
             return False
         if _foreground_matches(hwnd):
             return True
-        logger.info("游戏不在前台，切换到《战舰世界》窗口 (%s/3)", attempt + 1)
+        logger.info("[操作] 切换游戏前台 (%s/3) hwnd=%s", attempt + 1, hwnd)
         activate_window(hwnd)
         if _interaction_paused():
+            logger.info("[USER] 前台切换被暂停拦截，已撤销")
             return False
         if _foreground_matches(hwnd):
+            logger.info("[操作] 前台切换成功：游戏已在最前 hwnd=%s", hwnd)
             return True
         time.sleep(0.10 * (attempt + 1))
     logger.warning("无法将《战舰世界》切换到前台")

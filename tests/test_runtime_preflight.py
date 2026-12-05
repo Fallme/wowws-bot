@@ -1891,7 +1891,8 @@ def test_opening_autopilot_never_clicks_until_map_is_stably_confirmed():
 
 
 @pytest.mark.parametrize("message_recovers", [False, True])
-def test_opening_autopilot_requires_lower_left_game_confirmation(message_recovers):
+def test_opening_autopilot_requires_lower_left_game_confirmation(message_recovers, monkeypatch):
+    monkeypatch.setattr(main, "TACTICAL_MAP_MAX_ATTEMPTS", 3)
     minimap = np.zeros((200, 200, 3), dtype=np.uint8)
     enabled = []
     toggles = []

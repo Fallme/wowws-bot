@@ -112,13 +112,26 @@ def _keyboard_keys() -> tuple[int, ...]:
     return tuple(pressed)
 
 
-def _any_key_down() -> bool:
-    """True while a watched key is physically held (bit 15, not a transition)."""
+_KEY_DOWN_SINCE: dict[int, float] = {}
+
+
+def _any_key_down(hold_seconds: float = 0.35) -> bool:
+    """True while a watched key has been held longer than a key tap.
+
+    The delay keeps our own injected W/A/D taps (released within a frame or
+    two) from looking like the player holding a key.
+    """
     user32 = ctypes.windll.user32
+    now = time.monotonic()
+    held = False
     for virtual_key in _KEYBOARD_VKS:
         if int(user32.GetAsyncKeyState(virtual_key)) & 0x8000:
-            return True
-    return False
+            since = _KEY_DOWN_SINCE.setdefault(virtual_key, now)
+            if now - since >= hold_seconds:
+                held = True
+        else:
+            _KEY_DOWN_SINCE.pop(virtual_key, None)
+    return held
 
 
 def _key_name(virtual_key: int) -> str:
@@ -483,8 +496,10 @@ class UserInterventionMonitor:
         if self.pause_path is not None and self.pause_path.exists():
             return True
         if _any_key_down():
-            # A held key means the player is still acting; never raise the
-            # game or send input in the middle of their typing.
+            # A held key means the player is still acting; keep the quiet
+            # clock fresh so releasing the last key still gets a full pause.
+            current = time.monotonic() if now is None else float(now)
+            self._note_user_intervention(current, trigger="keyboard")
             return True
         current = time.monotonic() if now is None else float(now)
         return bool(self.latched or current < self.pause_until)

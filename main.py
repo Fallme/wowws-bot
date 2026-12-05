@@ -772,6 +772,18 @@ def restore_game_foreground_after_pause(bot: BattleBot, source: str) -> bool:
     if operation_paused(bot):
         logger.info("[USER] 暂停解除时检测到新的用户操作，刷新暂停时间，不切前台")
         return False
+    if "网页" not in source:
+        # Quiet expiry must not raise the game while the player is looking at
+        # something else; only an explicit Continue does that.
+        try:
+            foreground = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+        except Exception:
+            foreground = 0
+        if foreground != int(getattr(bot, "hwnd", 0) or 0):
+            logger.info("[SYSTEM] %s；等待用户回到游戏，不抢前台", source)
+            return False
+        logger.info("[SYSTEM] 用户已在游戏中，恢复控制")
+        return True
     logger.info("[SYSTEM] %s，尝试恢复《战舰世界》前台", source)
     if ensure_bound_game_foreground(bot):
         logger.info("[SYSTEM] 游戏前台已恢复，下一步重新识别当前场景")
@@ -803,6 +815,10 @@ def ensure_capture_foreground(bot) -> bool:
 # unbounded physical-click storm (85 clicks in one day) and the setup success
 # rate fell from 81% of attempts to 10%.  Wait out a full countdown plus a wide
 # margin, and give a whole page episode exactly one bounded attempt.
+# Each M-map attempt may click a nudged cell; six tries cover a clicked
+# spot the game silently ignored without turning this into a click storm.
+TACTICAL_MAP_MAX_ATTEMPTS = 6
+
 LOADING_START_RESCUE_DELAY = 60.0
 LOADING_START_RESCUE_ATTEMPTS = 1
 # A detector that flickers between frames must not re-arm the bounded rescue.
@@ -3246,11 +3262,11 @@ def configure_opening_autopilot(
         static_capture_started = False
         static_complete = False
         prefer_message_click = bool(getattr(bot, "_tactical_map_prefer_message_click", False))
-        attempts_used = min(3, max(0, int(getattr(bot, "_tactical_map_attempts_used", 0))))
+        attempts_used = min(TACTICAL_MAP_MAX_ATTEMPTS, max(0, int(getattr(bot, "_tactical_map_attempts_used", 0))))
         previous = getattr(bot, "_opening_autopilot_pending_target", None)
         tried_targets = [previous] if attempts_used and previous is not None else []
 
-        for route_attempt in range(attempts_used, 3):
+        for route_attempt in range(attempts_used, TACTICAL_MAP_MAX_ATTEMPTS):
             attempt_number = route_attempt + 1
             if should_stop is not None and should_stop():
                 logger.info("终止请求已到达，取消剩余自动航行尝试")
@@ -3258,7 +3274,7 @@ def configure_opening_autopilot(
             if operation_paused(bot):
                 return defer_setup()
             if route_attempt and not normalize_tactical_map_overlay(bot):
-                logger.warning("第 %s/3 次自动驾驶重试前无法安全关闭 M 图", attempt_number)
+                logger.warning("第 %s/%s 次自动驾驶重试前无法安全关闭 M 图", attempt_number, TACTICAL_MAP_MAX_ATTEMPTS)
                 return defer_setup()
             if intervention is not None and intervention.poll(bot.gamepad):
                 mark_pause = getattr(bot, "mark_manual_pause", None)
@@ -3342,8 +3358,8 @@ def configure_opening_autopilot(
                     tactical_static_frames[-1],
                 )
                 logger.warning(
-                    "第 %s/3 次仅 %s/5 帧确认 M 图打开；不点击并更换偏移重试",
-                    attempt_number,
+                    "第 %s/%s 次仅 %s/5 帧确认 M 图打开；不点击并更换偏移重试",
+                    attempt_number, TACTICAL_MAP_MAX_ATTEMPTS,
                     open_confirmations,
                 )
                 continue
@@ -3377,7 +3393,7 @@ def configure_opening_autopilot(
                 _save_navigation_debug(bot, f"tactical_grid_unconfirmed_{attempt_number}", latest_map)
                 frame_monitor.note_event(bot.vision, "m_map_grid_missing",
                                          f"attempt={attempt_number}")
-                logger.warning("第 %s/3 次最新 M 图格线无法测量；不点击，安全关闭后重新采样", attempt_number)
+                logger.warning("第 %s/%s 次最新 M 图格线无法测量；不点击，安全关闭后重新采样", attempt_number, TACTICAL_MAP_MAX_ATTEMPTS)
                 if not normalize_tactical_map_overlay(bot):
                     return defer_setup()
                 continue
@@ -3454,6 +3470,20 @@ def configure_opening_autopilot(
                             math.degrees(delta),
                             tuple(round(v, 3) for v in normalized_target),
                         )
+            if route_attempt:
+                # The game sometimes ignores a click without a route. Step the
+                # target back toward the ship and jitter it so the next click
+                # lands on a different water cell instead of repeating.
+                import random as _random
+                step = min(.45, .10 * route_attempt)
+                rng = _random.Random(route_attempt * 7919)
+                normalized_target = (
+                    max(.10, min(.90, normalized_target[0] + (current[0] - normalized_target[0]) * step + rng.uniform(-.02, .02))),
+                    max(.10, min(.90, normalized_target[1] + (current[1] - normalized_target[1]) * step + rng.uniform(-.02, .02))),
+                )
+                logger.info("第 %s 次落点回退 %.0f%% 并微调为 %s",
+                            route_attempt + 1, step * 100,
+                            tuple(round(v, 3) for v in normalized_target))
             safe = water_target(latest_map, geometry, land, current,
                                 normalized_target, cap_radius=cap["radius"] if cap else 0.)
             leg = safe_leg(latest_map, geometry, land, current, safe) if safe else None
@@ -3475,7 +3505,7 @@ def configure_opening_autopilot(
                 leg = safe
             if leg is None:
                 _save_navigation_debug(bot, f"tactical_no_water_{attempt_number}", latest_map)
-                logger.warning("第 %s/3 次目标或回退航点无足够水面净空，不点击", attempt_number)
+                logger.warning("第 %s/%s 次目标或回退航点无足够水面净空，不点击", attempt_number, TACTICAL_MAP_MAX_ATTEMPTS)
                 if not normalize_tactical_map_overlay(bot):
                     return defer_setup()
                 continue
@@ -3551,7 +3581,7 @@ def configure_opening_autopilot(
                     extra_delay=0.1,
                 )
             if not clicked:
-                logger.warning("第 %s/3 次航点点击未派发；更换偏移重试", attempt_number)
+                logger.warning("第 %s/%s 次航点点击未派发；更换偏移重试", attempt_number, TACTICAL_MAP_MAX_ATTEMPTS)
                 continue
 
             tried_targets.append(normalized_target)
@@ -3565,7 +3595,7 @@ def configure_opening_autopilot(
             verification = bot.vision.grab(bot.hwnd, allow_stale=True)
             if tactical_map_is_open(bot, verification):
                 setattr(bot, "_tactical_map_left_open", True)
-                logger.warning("第 %s/3 次 M 图关闭未生效；安全收尾后重试", attempt_number)
+                logger.warning("第 %s/%s 次 M 图关闭未生效；安全收尾后重试", attempt_number, TACTICAL_MAP_MAX_ATTEMPTS)
                 continue
             setattr(bot, "_tactical_map_left_open", False)
             if (
