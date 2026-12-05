@@ -766,24 +766,26 @@ def restore_game_foreground_after_pause(bot: BattleBot, source: str) -> bool:
     """Bring the game back only after the pause gate is positively clear."""
     if bot is None:
         return True
+    intervention = getattr(bot, "intervention", None)
+    if intervention is not None:
+        if bool(getattr(intervention, "latched", False)):
+            # A forced pause never raises the game, whatever asked for it.
+            logger.info("[USER] 强制暂停中，拒绝切回游戏前台")
+            return False
+        # Guard the boundary race: the quiet timer can expire in the same
+        # millisecond a key arrives. Require the full pause plus a margin.
+        last_input = getattr(intervention, "last_user_input_at", None)
+        pause_seconds = float(getattr(intervention, "pause_seconds", 5.0))
+        if last_input is not None and time.monotonic() - last_input < pause_seconds + 0.6:
+            logger.info("[USER] 最近 %.1f 秒内有键盘操作，暂不切回游戏",
+                        time.monotonic() - last_input)
+            return False
     # This first poll catches a key pressed at the exact end of the five-second
     # quiet window. ensure_bound_game_foreground polls again immediately before
     # the Windows focus call, closing the remaining race without stealing focus.
     if operation_paused(bot):
         logger.info("[USER] 暂停解除时检测到新的用户操作，刷新暂停时间，不切前台")
         return False
-    if "网页" not in source:
-        # Quiet expiry must not raise the game while the player is looking at
-        # something else; only an explicit Continue does that.
-        try:
-            foreground = int(ctypes.windll.user32.GetForegroundWindow() or 0)
-        except Exception:
-            foreground = 0
-        if foreground != int(getattr(bot, "hwnd", 0) or 0):
-            logger.info("[SYSTEM] %s；等待用户回到游戏，不抢前台", source)
-            return False
-        logger.info("[SYSTEM] 用户已在游戏中，恢复控制")
-        return True
     logger.info("[SYSTEM] %s，尝试恢复《战舰世界》前台", source)
     if ensure_bound_game_foreground(bot):
         logger.info("[SYSTEM] 游戏前台已恢复，下一步重新识别当前场景")
@@ -5551,6 +5553,13 @@ def run():
             def report_battle_progress(active_bot):
                 quality = active_bot.vision.last_frame_quality
                 analysis = active_bot.last_analysis
+                if analysis is None:
+                    # A pause/recovery frame has no fresh analysis; keep the
+                    # last one so the console map, speed and heading do not
+                    # blank out while the ship is still sailing.
+                    analysis = getattr(active_bot, "_last_published_analysis", None)
+                else:
+                    active_bot._last_published_analysis = analysis
                 intervention_active = bool(
                     getattr(active_bot, "manual_intervention_active", False)
                 )

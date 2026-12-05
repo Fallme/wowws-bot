@@ -245,8 +245,8 @@ def test_foreground_retry_stops_if_keyboard_pause_arrives_mid_operation():
         game_window.set_interaction_pause_guard(None)
 
 
-def test_pause_release_never_steals_the_game_foreground():
-    paused = [True, False, False, False]
+def test_pause_release_restores_foreground_only_after_gate_is_clear():
+    paused = [True, False, False]
     bot = SimpleNamespace(
         hwnd=1234,
         gamepad=SimpleNamespace(),
@@ -256,14 +256,9 @@ def test_pause_release_never_steals_the_game_foreground():
         mark_manual_pause=lambda: None,
     )
 
-    with (
-        patch("main.ensure_game_window_foreground", return_value=True) as focus,
-        patch("main.ctypes.windll.user32.GetForegroundWindow", return_value=999),
-    ):
+    with patch("main.ensure_game_window_foreground", return_value=True) as focus:
         assert not restore_game_foreground_after_pause(bot, "自动暂停已解除")
         focus.assert_not_called()
-        assert not restore_game_foreground_after_pause(bot, "自动暂停已解除")
-        focus.assert_not_called()
-        assert restore_game_foreground_after_pause(bot, "网页点击继续")
+        assert restore_game_foreground_after_pause(bot, "自动暂停已解除")
 
     focus.assert_called_once_with(1234)
