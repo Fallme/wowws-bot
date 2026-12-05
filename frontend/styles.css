@@ -251,3 +251,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 /* 日志吃满剩余高度，整页恰好一屏 */
 .live-card>.log-pane{flex:1 1 auto!important;min-height:180px!important}
 .live-card>.log-pane pre{flex:1;min-height:0}
+
+/* 运行编号移到顶栏 */
+.run-id-chip{flex:0 0 auto;padding-left:10px;border-left:1px solid var(--line);color:var(--muted);font:10px Consolas;white-space:nowrap}
+.run-id-chip b{color:var(--ink);font-weight:600}
