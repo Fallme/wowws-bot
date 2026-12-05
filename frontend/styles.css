@@ -233,3 +233,11 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 /* 当前状态标题只保留标题本身 */
 .live-section-title>span,
 .live-section-title>div>small{display:none!important}
+
+/* 顶栏一行：当前状态 + 当前阶段 + 控制提示 + OCR 工具 */
+.live-section-title{align-items:center!important;gap:14px!important;flex-wrap:wrap}
+.live-section-title>h2{margin:0;font-size:16px;letter-spacing:.1em;white-space:nowrap}
+.operation-inline{display:flex;align-items:baseline;gap:10px;min-width:0;flex:1 1 240px}
+.operation-inline strong{font:700 16px/1.2 Georgia,"Microsoft YaHei";color:var(--accent);white-space:nowrap}
+.operation-inline p{margin:0;min-width:0;color:var(--muted);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.operation-copy small{display:none}
