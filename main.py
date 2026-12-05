@@ -4631,9 +4631,9 @@ def run():
     logger.info("找到游戏窗口: %s", title)
     logger.info("窗口坐标: %s", rect)
     bot = BattleBot(hwnd, ship_config)
-    # Continuous 2 Hz sampling for OCR diagnosis; frames stay in memory and
-    # are only written when a key moment is reported.
-    frame_monitor.attach(bot.vision, hwnd, interval=0.5)
+    # One capture per control cycle: the bot's own analyse -> act loop already
+    # yields a frame before every decision. A separate sampler would grab
+    # frames while the previous OCR was still running.
     bot.blockage_diagnostic_root = BLOCKAGE_ROOT
     bot.run_limits = limits
     bot.runtime_reporter = reporter
