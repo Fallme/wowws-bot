@@ -5,6 +5,7 @@ drag by the bar, resize by the bottom-right grip, opacity slider, close.
 It re-asserts HWND_TOPMOST so it stays above a borderless game window.
 """
 import ctypes
+import json
 import os
 import tkinter as tk
 from pathlib import Path
@@ -12,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LOG = ROOT / "data" / "runtime.log"
 TAIL_LINES = 400
+STATE = ROOT / "data" / "log_overlay.json"
 
 
 def main():
@@ -24,7 +26,31 @@ def main():
     screen_w = root.winfo_screenwidth()
     width = int(screen_w * 0.56)
     height = 120
-    root.geometry(f"{width}x{height}+{(screen_w - width) // 2}+8")
+    x = (screen_w - width) // 2
+    y = 8
+    alpha = 0.92
+    try:
+        saved = json.loads(STATE.read_text(encoding="utf-8"))
+        width = max(340, int(saved.get("width", width)))
+        height = max(60, int(saved.get("height", height)))
+        x = int(saved.get("x", x))
+        y = int(saved.get("y", y))
+        alpha = min(1.0, max(0.3, float(saved.get("alpha", alpha))))
+    except Exception:
+        pass
+    root.attributes("-alpha", alpha)
+    root.geometry(f"{width}x{height}+{x}+{y}")
+
+    def save_state(*_args):
+        try:
+            STATE.parent.mkdir(parents=True, exist_ok=True)
+            STATE.write_text(json.dumps({
+                "x": root.winfo_x(), "y": root.winfo_y(),
+                "width": root.winfo_width(), "height": root.winfo_height(),
+                "alpha": alpha_var.get(),
+            }), encoding="utf-8")
+        except Exception:
+            pass
 
     bar = tk.Frame(root, bg="#f7f8f9", height=30)
     bar.pack(fill="x", side="top")
@@ -35,6 +61,7 @@ def main():
     title.pack(side="left")
 
     def close(_event=None):
+        save_state()
         root.destroy()
 
     close_btn = tk.Label(bar, text="×", bg="#f7f8f9", fg="#7c8288",
@@ -44,13 +71,13 @@ def main():
     close_btn.bind("<Enter>", lambda _e: close_btn.configure(bg="#c1453b", fg="#ffffff"))
     close_btn.bind("<Leave>", lambda _e: close_btn.configure(bg="#f7f8f9", fg="#7c8288"))
 
-    alpha_var = tk.DoubleVar(value=0.92)
+    alpha_var = tk.DoubleVar(value=alpha)
     tk.Label(bar, text="透明度", bg="#f7f8f9", fg="#a0a5aa",
              font=("Microsoft YaHei UI", 9)).pack(side="right", padx=(0, 2))
     tk.Scale(bar, from_=0.3, to=1.0, resolution=0.02, orient="horizontal",
              variable=alpha_var, showvalue=False, length=76, bg="#f7f8f9",
              fg="#7c8288", troughcolor="#e4e6e8", highlightthickness=0, bd=0,
-             command=lambda _v: root.attributes("-alpha", alpha_var.get())).pack(side="right")
+             command=lambda _v: (root.attributes("-alpha", alpha_var.get()), save_state())).pack(side="right")
 
     tk.Frame(root, bg="#d9b24c", height=2).pack(fill="x", side="top")
 
@@ -73,6 +100,7 @@ def main():
     for widget in (bar, title):
         widget.bind("<ButtonPress-1>", drag_start)
         widget.bind("<B1-Motion>", drag_move)
+        widget.bind("<ButtonRelease-1>", lambda _e: save_state())
 
     def grip_start(event):
         root._resize = (event.x_root, event.y_root, root.winfo_width(), root.winfo_height())
@@ -84,7 +112,10 @@ def main():
 
     grip.bind("<ButtonPress-1>", grip_start)
     grip.bind("<B1-Motion>", grip_move)
-    grip.bind("<ButtonRelease-1>", lambda _e: setattr(root, "_resize", None))
+    def grip_done(_e):
+        root._resize = None
+        save_state()
+    grip.bind("<ButtonRelease-1>", grip_done)
     root.bind("<Escape>", close)
 
     user32 = ctypes.windll.user32
