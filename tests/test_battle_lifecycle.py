@@ -30,7 +30,9 @@ def test_missing_hud_waits_safely_for_results_transition():
     bot = make_lifecycle_bot(analysis)
 
     assert bot.combat_tick() == "waiting"
-    assert bot.gamepad.stop_calls == 1
+    # A transition frame only releases steering; the engine telegraph keeps
+    # FULL ahead instead of dropping the opening speed to STOP.
+    assert bot.gamepad.stop_calls == 0
     assert bot._unknown_since is not None
 
 

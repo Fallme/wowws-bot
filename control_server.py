@@ -1574,6 +1574,18 @@ class ControlHandler(SimpleHTTPRequestHandler):
                 presets = delete_custom_ship_preset(payload.get("preset_id", ""))
                 self._json({"ok": True, "presets": presets})
                 return
+            if path == "/api/log-overlay":
+                interpreter = Path(sys.executable)
+                windowless = interpreter.with_name("pythonw.exe")
+                if windowless.is_file():
+                    interpreter = windowless
+                subprocess.Popen(
+                    [str(interpreter), str(BASE_DIR / "tools" / "log_overlay.py")],
+                    cwd=str(BASE_DIR),
+                    close_fds=True,
+                )
+                self._json({"ok": True})
+                return
             if path == "/api/run/stop":
                 self._json({"ok": RUNNER.stop()})
                 return

@@ -58,13 +58,14 @@ class CustomShipWebTests(unittest.TestCase):
         javascript = (self.ROOT / "app.js").read_text(encoding="utf-8")
         stylesheet = (self.ROOT / "styles.css").read_text(encoding="utf-8")
 
-        self.assertIn("operation-copy operation-banner", html)
+        self.assertIn('class="stage-title"', html)
+        self.assertIn("run-id-chip", html)
         self.assertIn("initializeLogFollowing", javascript)
         self.assertIn("renderLiveLog(data.log)", javascript)
         self.assertIn("logIsAtBottom", javascript)
         self.assertIn("if(text===logViewState.lastText)return", javascript)
-        self.assertIn(".operation-banner", stylesheet)
-        self.assertIn("grid-template-rows:minmax(0,1fr) auto", stylesheet)
+        self.assertIn(".stage-title", stylesheet)
+        self.assertIn(".float-log", stylesheet)
 
     def test_narrow_console_pairs_task_totals_with_preset_rail(self):
         stylesheet = (self.ROOT / "styles.css").read_text(encoding="utf-8")

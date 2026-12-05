@@ -279,8 +279,7 @@ def test_mouse_activity_after_switching_away_does_not_extend_the_pause():
     assert monitor.poll(controller, now=10)
     assert monitor.last_trigger == "window_switch"
 
-    # Mouse-only use in the other window is reading the console, not driving
-    # the game: it must not push out the quiet deadline or latch the pause.
+    # Mouse-only use in the other window does not extend or latch the pause.
     current_tick[0] += 10
     assert monitor.poll(controller, now=14.0)
     assert monitor.pause_until == 15.0
@@ -305,6 +304,7 @@ def test_long_background_pause_auto_resumes_after_returning_to_game():
     monitor.reset()
 
     foreground[0] = 99
+    current_tick[0] += 10
     assert monitor.poll(controller, now=10)
     for now in (15, 20, 25):
         current_tick[0] += 10
@@ -430,5 +430,7 @@ def test_panel_continue_exception_expires(tmp_path):
     assert not monitor.poll(controller, now=10)
     foreground[0] = 7
     assert not monitor.poll(controller, now=11)
+    foreground[0] = 7
+    assert not monitor.poll(controller, now=10 + 31)
     foreground[0] = 42
-    assert monitor.poll(controller, now=10 + 31)
+    assert monitor.poll(controller, now=10 + 32)

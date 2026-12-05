@@ -4,6 +4,9 @@ import ctypes
 import ctypes.wintypes
 import logging
 import math
+
+import cv2
+import numpy as np
 import os
 import re
 import subprocess
@@ -2979,6 +2982,41 @@ def _save_navigation_debug(bot: BattleBot, label: str, image) -> None:
         logger.debug("保存自动航行诊断截图失败", exc_info=True)
 
 
+def friendly_centroid_normalized(image, geometry):
+    """Centroid of the team's own (green) ship markers on the tactical map."""
+    try:
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(hsv, (40, 120, 120), (95, 255, 255))
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        x1, y1, x2, y2 = geometry.bounds
+        xs, ys = [], []
+        for contour in contours:
+            area = cv2.contourArea(contour)
+            if not 35 <= area <= 400:
+                continue
+            moment = cv2.moments(contour)
+            if not moment["m00"]:
+                continue
+            cx, cy = moment["m10"] / moment["m00"], moment["m01"] / moment["m00"]
+            if x1 <= cx <= x2 and y1 <= cy <= y2:
+                xs.append(cx)
+                ys.append(cy)
+        if len(xs) < 3:
+            return None
+        inverse = cv2.getPerspectiveTransform(
+            np.float32(geometry.corners),
+            np.float32([[0, 0], [1, 0], [1, 1], [0, 1]]),
+        )
+        nx, ny = cv2.perspectiveTransform(
+            np.float32([[[sum(xs) / len(xs), sum(ys) / len(ys)]]]), inverse)[0, 0]
+        if not (0 <= float(nx) <= 1 and 0 <= float(ny) <= 1):
+            return None
+        return float(nx), float(ny)
+    except Exception:
+        logger.debug("己方舰群质心识别失败", exc_info=True)
+        return None
+
+
 def configure_opening_autopilot(
     bot: BattleBot,
     *,
@@ -3284,19 +3322,33 @@ def configure_opening_autopilot(
                         return defer_setup()
                     continue
             cap = select_cap(zones, current, player_normalized)
-            # The opening leg heads for a point just past the map centre on
-            # the enemy side: centre plus 15% of the map in the direction
-            # opposite the spawn. Close to the middle, never at an edge.
-            dx, dy = .5 - player_normalized[0], .5 - player_normalized[1]
-            distance = math.hypot(dx, dy)
-            reach = .15
-            if distance > 1e-6:
-                normalized_target = (
-                    max(.08, min(.92, .5 + dx / distance * reach)),
-                    max(.08, min(.92, .5 + dy / distance * reach)),
-                )
-            else:
-                normalized_target = (.5, .5)
+            # The opening leg heads just past the map centre on the enemy
+            # side. The side comes from the fleet's own markers (opposite the
+            # friendly centroid), which is far steadier than one player arrow;
+            # a single misread arrow used to send the route to its own side.
+            # Enemy side = the spawn point mirrored across the map centre,
+            # then pulled 45% of the way back toward the centre. A point-
+            # symmetric map makes this valid for every spawn corner, and the
+            # pull keeps the leg near the middle instead of at the far edge.
+            spawn = player_normalized
+            source = "本舰"
+            centroid = friendly_centroid_normalized(latest_map, geometry)
+            if centroid is not None and math.hypot(.5 - centroid[0], .5 - centroid[1]) >= .08:
+                spawn = centroid
+                source = "己方舰群质心"
+            mirror = (1.0 - spawn[0], 1.0 - spawn[1])
+            pull = .45
+            normalized_target = (
+                max(.08, min(.92, mirror[0] + (.5 - mirror[0]) * pull)),
+                max(.08, min(.92, mirror[1] + (.5 - mirror[1]) * pull)),
+            )
+            logger.info(
+                "敌方侧航点 %s = 出生%s镜像 %s 向中心收缩 %d%%",
+                tuple(round(v, 3) for v in normalized_target),
+                source,
+                tuple(round(v, 3) for v in mirror),
+                int(pull * 100),
+            )
             logger.info(
                 "开局航点指向地图中心靠敌方侧 %s（占领点 %s 仅作参考）",
                 tuple(round(v, 3) for v in normalized_target),
@@ -4397,7 +4449,7 @@ def wait_for_web_resume(
             resume_source = (
                 "网页点击继续"
                 if resumed_by_web
-                else "连续5秒无新的切屏、键盘或后台鼠标操作"
+                else "键盘操作已静默5秒"
             )
             if (
                 bot is not None

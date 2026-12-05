@@ -163,3 +163,12 @@ function renderOcrDevice(){document.querySelectorAll("[data-ocr-device]").forEac
 document.querySelectorAll("[data-ocr-device]").forEach(button=>button.onclick=()=>{$("#ocrDevice").value=button.dataset.ocrDevice;try{localStorage.setItem("wows_ocr_device",$("#ocrDevice").value);}catch{}renderOcrDevice();toast("OCR 设备已保存，下次启动任务生效");});
 renderOcrDevice();
 init().catch(error=>toast(error.message,true));
+
+/* 日志浮窗：桌面置顶窗口（浅金风格，可拖动/缩放/调透明度） */
+(function(){
+  const open=document.getElementById("floatLogBtn");
+  if(!open)return;
+  open.onclick=()=>{api("/api/log-overlay",{method:"POST",body:"{}"})
+    .then(()=>toast("日志浮窗已打开：置顶、可拖动、可调透明度"))
+    .catch(error=>toast(error.message||"打开日志浮窗失败",true));};
+})();;;;;

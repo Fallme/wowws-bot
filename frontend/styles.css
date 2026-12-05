@@ -255,3 +255,24 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 /* 运行编号移到顶栏 */
 .run-id-chip{flex:0 0 auto;padding-left:10px;border-left:1px solid var(--line);color:var(--muted);font:10px Consolas;white-space:nowrap}
 .run-id-chip b{color:var(--ink);font-weight:600}
+
+/* 可拖动的实时日志浮窗 */
+.float-log{position:fixed;right:24px;bottom:24px;width:520px;height:300px;min-width:280px;min-height:140px;
+  display:flex;flex-direction:column;resize:both;overflow:hidden;z-index:9999;border:1px solid var(--line-2);
+  border-radius:10px;background:var(--surface,#0b151a);box-shadow:0 18px 50px #0008}
+.float-log[hidden]{display:none}
+.float-log-head{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;cursor:move;
+  border-bottom:1px solid var(--line);color:var(--ink);font-size:10px;letter-spacing:.08em;user-select:none}
+.float-log-head button{border:0;background:transparent;color:var(--muted);font-size:14px;cursor:pointer;padding:0 4px}
+.float-log pre{flex:1;min-height:0;margin:0;padding:8px 10px;overflow:auto;white-space:pre-wrap;
+  color:var(--ink-2,#9be9f2);font:10px/1.6 Consolas}
+
+/* 顶部两行日志浮窗（无标题，可拖动/缩放/关闭） */
+.float-log{position:fixed;top:34px;left:50%;right:auto;bottom:auto;width:min(1100px,calc(100vw - 40px));height:46px;min-width:320px;min-height:34px;
+  display:block;resize:both;overflow:hidden;z-index:9999;border:1px solid var(--line-2);border-radius:8px;
+  background:var(--surface,#fff);box-shadow:0 8px 26px #0004}
+.float-log[hidden]{display:none}
+.float-log pre{height:100%;margin:0;padding:6px 28px 6px 10px;overflow:auto;white-space:pre-wrap;
+  color:var(--ink,#22303a);font:10px/1.5 Consolas;cursor:default}
+.float-log-close{position:absolute;right:2px;top:0;width:22px;height:20px;border:0;background:transparent;
+  color:var(--muted);font-size:13px;cursor:pointer;z-index:2}

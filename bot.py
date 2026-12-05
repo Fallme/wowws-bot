@@ -2775,7 +2775,9 @@ class BattleBot:
             if pause is not None:
                 pause()
             else:
-                self.gamepad.stop()
+                release = getattr(self.gamepad, "release_steering", None)
+                if release is not None:
+                    release()
             now = time.monotonic()
             if self._unknown_since is None:
                 self._unknown_since = now
@@ -2845,7 +2847,7 @@ class BattleBot:
                 if web_paused
                 else (
                     f"连续 {float(getattr(self.intervention, 'pause_seconds', 5.0)):.0f} "
-                    "秒无新的切屏、键盘或后台鼠标操作后自动恢复，"
+                    "秒无键盘操作后自动恢复；鼠标与切屏不触发暂停，"
                     f"持续操作满 {float(getattr(self.intervention, 'latch_seconds', 20.0)):.0f} "
                     "秒将锁定暂停"
                 ),
@@ -3048,7 +3050,7 @@ class BattleBot:
                 if getattr(self.intervention, "resumed_from_web", False)
                 else (
                     f"连续 {float(getattr(self.intervention, 'pause_seconds', 5.0)):.0f} "
-                    "秒无新的切屏、键盘或后台鼠标操作"
+                    "秒无键盘操作"
                 )
             )
             logger.info("[SYSTEM] %s，重新识别当前战斗状态并恢复控制", source)
