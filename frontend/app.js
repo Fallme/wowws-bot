@@ -61,6 +61,7 @@ const observePreparation=createPreparationTracker();
 function showPreparation(prep, offline=false){
   const chip=$("#systemChip"), report=$("#prepReport");
   if(!report){if(prep)$("#systemStatus").textContent=prep.quiet?"准备中 · 等待回报":`准备中 · ${prep.step}`;return;}
+  if(!report){if(prep)$("#systemStatus").textContent=prep.quiet?"准备中 · 等待回报":`准备中 · ${prep.step}`;return;}
   chip.classList.toggle("preparing",Boolean(prep && !prep.quiet));
   chip.classList.toggle("no-report",Boolean(offline || prep?.quiet));
   report.hidden=!prep && !offline;
