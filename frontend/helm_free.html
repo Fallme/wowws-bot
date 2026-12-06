@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>海图试航</title><link rel="stylesheet" href="helm_free.css"></head>
+<body><main>
+<div id="water"><div id="plot"><canvas id="chart" title="拖动船只定位；选中后可滚轮调向" width="900" height="900" tabindex="0" aria-label="模拟海图，W S 加减车钟，A D 操舵"></canvas><span id="vessel" aria-label="舰船位置"></span></div></div>
+<aside><div id="controls">
+<nav aria-label="试航面板"><button id="driveTab" aria-pressed="true">操舵台</button><button id="setupTab" aria-pressed="false">试航设置</button></nav>
+<section id="drivePane">
+<div class="run"><output id="telemetry" aria-label="船况"></output><button id="play">开始</button><button id="reset">复位</button></div>
+<div class="strip"><button id="placeGoal" aria-pressed="false">放置终点</button><button id="autoDrive" aria-pressed="false">自动前往</button><output id="goalInfo" aria-label="终点距离"></output></div>
+<fieldset><legend>车钟</legend><div id="gears" class="strip"></div></fieldset>
+<fieldset><legend>实际舵位</legend><div id="rudder" role="meter" aria-label="实际舵位" aria-valuemin="-100" aria-valuemax="100"><i></i><b></b></div><div class="scale"><span>左满舵</span><output id="reading">中舵</output><span>右满舵</span></div></fieldset>
+<fieldset><legend>按住打舵</legend><div class="strip"><button data-hold="a">A　左舵</button><button data-hold="d">D　右舵</button></div></fieldset>
+<fieldset><legend>固定舵位 <output id="order"></output></legend><div class="strip"><button data-lock="-1">Q　左一级</button><button data-lock="0">回中</button><button data-lock="1">E　右一级</button></div></fieldset>
+<fieldset id="poseEditor" hidden><legend>船只定位</legend><form id="bearingForm"><label>航向 ° <input id="bearing" type="number" min="0" max="360" step="any" required></label> <button>应用</button></form><small>正北为 0°，顺时针递增。滚轮每格 5°，Shift 微调 1°。</small></fieldset>
+</section>
+<section id="setupPane" hidden>
+<label>固定地图<select id="maps"></select></label><small id="info"></small>
+<div class="pair"><label>视野<select id="zoom"><option value="1">全图</option><option value="4">跟船 4×</option><option value="8">跟船 8×</option></select></label>
+<label>时间倍率<select id="rate"><option>1</option><option>2</option><option selected>4</option><option>8</option><option>16</option><option>32</option></select></label></div><div id="settings"></div>
+<small>每格 5 公里。加速时间与倒车响应为估计值。</small></section>
+</div></aside></main><script src="helm_maps.js"></script><script src="helm_free.js"></script></body></html>
