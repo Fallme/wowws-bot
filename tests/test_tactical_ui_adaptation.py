@@ -126,13 +126,11 @@ def test_waypoint_uses_last_fresh_geometry_and_refreshed_client_origin():
     assert toggles == ["m", "m"] and enabled == [True]
 
 
-@pytest.mark.parametrize("reason", ["last_grid_missing", "frame_resized", "client_resized"])
+@pytest.mark.parametrize("reason", ["frame_resized", "client_resized"])
 def test_unmeasurable_or_resized_latest_map_never_dispatches_a_click(reason):
     frame = grid_frame((1000, 1600), ((370, 100), (1150, 100), (1180, 900), (340, 900)))
-    blank = np.zeros_like(frame)
-    latest = (blank if reason == "last_grid_missing" else
-              cv2.resize(frame, (1280, 800)) if reason == "frame_resized" else frame)
-    bot, _, _, _, enabled = make_bot([blank, *[frame] * 4, latest, blank])
+    latest = (cv2.resize(frame, (1280, 800)) if reason == "frame_resized" else frame)
+    bot, _, _, _, enabled = make_bot([frame, *[frame] * 4, latest, frame])
     rect = {"left": 0, "top": 0, "width": 1280 if reason == "client_resized" else 1600,
             "height": 800 if reason == "client_resized" else 1000}
     with (
@@ -146,6 +144,26 @@ def test_unmeasurable_or_resized_latest_map_never_dispatches_a_click(reason):
     physical.assert_not_called()
     message.assert_not_called()
     assert enabled == []
+    assert bot._tactical_map_attempted_this_battle
+
+
+def test_last_grid_missing_still_clicks_with_the_fallback_target():
+    frame = grid_frame((1000, 1600), ((370, 100), (1150, 100), (1180, 900), (340, 900)))
+    blank = np.zeros_like(frame)
+    bot, _, _, _, enabled = make_bot([blank, *[frame] * 4, blank, blank])
+    with (
+        patch("main.time.sleep"),
+        patch("main.get_client_rect", return_value={"left": 0, "top": 0, "width": 1600, "height": 1000}),
+        patch("main.physical_click", return_value=True) as physical,
+        patch("main.window_message_click", return_value=True) as message,
+    ):
+        # Without an autopilot-text reader the click is accepted optimistically,
+        # but the important part is that a click now happens at all.
+        assert configure_opening_autopilot(bot)
+
+    assert physical.call_count == 1
+    assert message.call_count == 0
+    assert enabled == [True]
     assert bot._tactical_map_attempted_this_battle
 
 

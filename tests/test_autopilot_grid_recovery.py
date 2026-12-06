@@ -9,25 +9,23 @@ from bot import BattleBot
 from test_autopilot_interrupted_setup import setup
 
 
-def test_next_fresh_map_can_recover_without_clicking_unmeasured_geometry(setup, monkeypatch):
+def test_unmeasured_grid_still_clicks_with_the_direction_estimate(setup, monkeypatch):
     bot, state = setup.bot, setup.state
     state.interruption = None
     state.enable_after_click = 1
-    geometry = main.detect_tactical_map_geometry(None)
-    measure = Mock(side_effect=[None, geometry])
-    monkeypatch.setattr(main, "detect_tactical_map_geometry", measure)
+    monkeypatch.setattr(main, "detect_tactical_map_geometry", Mock(return_value=None))
 
     assert main.configure_opening_autopilot(bot)
-    assert measure.call_count == 2
-    assert state.actions.count("M_open") == 2
+    assert state.actions.count("M_open") == 1
     assert len(state.clicks) == 1 and state.clicks[0][0] == "physical"
-    assert bot._tactical_map_attempts_used == 2
+    assert bot._tactical_map_attempts_used == 1
     assert bot.opening_autopilot_active
 
 
-def test_three_unmeasured_maps_close_safely_and_never_send_a_waypoint(setup, monkeypatch):
+def test_unaccepted_fallback_clicks_stop_at_the_bounded_budget(setup, monkeypatch):
     bot, state = setup.bot, setup.state
     state.interruption = None
+    state.enable_after_click = 99
     measure = Mock(return_value=None)
     monkeypatch.setattr(main, "detect_tactical_map_geometry", measure)
 
@@ -35,7 +33,12 @@ def test_three_unmeasured_maps_close_safely_and_never_send_a_waypoint(setup, mon
     assert measure.call_count == 3
     assert state.actions.count("M_open") == 3
     assert state.actions.count("M_close") == 3
-    assert not state.map_open and not state.clicks
+    assert not state.map_open
+    assert len(state.clicks) == 3
+    # The first click is physical; an unconfirmed click switches the retry
+    # path to client messages, which is the designed fallback.
+    assert state.clicks[0][0] == "physical"
+    assert all(backend == "message" for backend, _, _ in state.clicks[1:])
     assert main.configure_opening_autopilot(bot) is False
     assert state.actions.count("M_open") == 3
 
@@ -58,6 +61,7 @@ def seed_previous_battle_map(bot):
 def test_all_grid_failures_cannot_leak_previous_four_point_map_into_new_battle(setup, monkeypatch):
     bot, state = setup.bot, setup.state
     state.interruption = None
+    state.enable_after_click = 99
     seed_previous_battle_map(bot)
 
     def unmeasured(_frame):
@@ -73,7 +77,7 @@ def test_all_grid_failures_cannot_leak_previous_four_point_map_into_new_battle(s
     assert main.configure_opening_autopilot(bot) is False
     bot.begin_tactical_map_static_capture.assert_called_once()
     assert bot._tactical_map_attempts_used == 3
-    assert not state.map_open and not state.clicks
+    assert not state.map_open and len(state.clicks) == 3
     assert not bot._island_layer_candidates and not bot._zone_layer_candidates
     assert bot._static_map_source == ""
 
@@ -109,7 +113,7 @@ def test_grid_recovery_samples_new_static_layer_after_old_map_is_cleared(setup, 
     assert bot.capture_tactical_map_static_layer.called
     assert bot._battle_map_islands == new_islands
     assert [zone["label"] for zone in bot._battle_capture_zone_layout] == list("ABC")
-    assert bot._tactical_map_attempts_used == 2
+    assert bot._tactical_map_attempts_used == 1
 
 
 @pytest.mark.parametrize("early_exit", ["missing_player", "non_battle_scene"])

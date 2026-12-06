@@ -2283,6 +2283,28 @@ def run_battle(
             return "resume_state"
         if callable(getattr(bot.vision, "read_battle_clock_seconds", None)):
             phase = observe_battle_phase(bot, control_frame, control_state)
+            measured_hud = getattr(bot.vision, "has_measured_battle_hud", None)
+            if (phase == BattlePhase.UNKNOWN and callable(measured_hud)
+                    and measured_hud(control_frame) is True
+                    and not operation_paused(bot)):
+                # Resume detection can take many seconds. Sample the real
+                # clock again here on the same proven battle HUD before
+                # sending it through the slower scene router again.
+                for _ in range(2):
+                    time.sleep(.45)
+                    if operation_paused(bot):
+                        return "resume_state"
+                    try:
+                        fresh = bot.vision.grab(bot.hwnd)
+                    except (CaptureFault, RuntimeError):
+                        break
+                    if (not measured_hud(fresh) or loading_start_confirmed(bot, fresh)
+                            or classify_battle_continuity_screen(bot, fresh) != ScreenState.BATTLE):
+                        return "resume_state"
+                    control_frame = fresh
+                    phase = observe_battle_phase(bot, fresh, ScreenState.BATTLE)
+                    if phase != BattlePhase.UNKNOWN:
+                        break
             strategy = getattr(bot, "strategy", None) or {}
             fallback_seconds = max(20.0, float(
                 strategy.get("battle_phase_clock_fallback_seconds", 45.0)
@@ -2681,7 +2703,7 @@ def run_battle(
 
     if not autopilot_set and not dead_at_start:
         synchronize = getattr(bot, "_resynchronize_forward_controls", None)
-        if synchronize is not None and (not resume_motion_reasserted or not resume_existing):
+        if synchronize is not None and not resume_motion_reasserted:
             # The failed M-map attempt may have changed the actual game helm.
             # Set the forward telegraph and release any automation-held rudder.
             synchronize()
@@ -3124,15 +3146,6 @@ def verify_opening_engine(bot, image, should_stop=None):
         if classify_battle_continuity_screen(bot, image) != ScreenState.BATTLE:
             return None
         order = read(image)
-        if order is None and not corrected:
-            # Preparation can render the HUD before the dial is legible;
-            # press FULL once anyway, then keep confirming.
-            try:
-                bot.gamepad.reassert_full_speed()
-                corrected = True
-                logger.info("车钟暂不可读，准备阶段先补发一次 FULL")
-            except Exception:
-                pass
         if order == 4 or (order in (-1, 0, 1, 2, 3) and not corrected):
             hp = bot.vision.read_health_fraction(image, getattr(getattr(bot, "distance_reader", None), "backend", None))
             if hp is None or not 0 < hp <= 1 or operation_paused(bot):
@@ -3145,7 +3158,7 @@ def verify_opening_engine(bot, image, should_stop=None):
         if attempt < 3:
             time.sleep(.25)
             try:
-                image = bot.vision.grab(bot.hwnd, allow_stale=True)
+                image = bot.vision.grab(bot.hwnd)
             except (CaptureFault, RuntimeError):
                 return None
     logger.warning("开局未能确认 FULL；不点击原生航点")
@@ -3176,21 +3189,9 @@ def configure_opening_autopilot(
     if operation_paused(bot):
         return defer_setup()
     if getattr(bot, "opening_autopilot_active", False) is True:
-        # The route is already owned by the game. Report success — unless the
-        # ship was left at STOP, in which case re-run the setup so FULL is
-        # verified before the waypoint is placed again.
-        read_order = getattr(bot.vision, "read_engine_order", None)
-        order = None
-        try:
-            if callable(read_order) and getattr(bot, "last_analysis", None) is not None:
-                order = read_order(bot.last_analysis.image)
-        except Exception:
-            order = None
-        if order == 4:
-            logger.info("原生航线已生效且车钟为 FULL，无需重复设置航点")
-            return True
-        logger.info("原生航线存在但车钟回读=%s，重新确认 FULL 并重设航点", order)
-        setattr(bot, "opening_autopilot_active", False)
+        # Neither an empty/stale telegraph read nor a valid 1/2 order
+        # revokes the verified game-owned route. No W/M and no new attempt.
+        return False
     if not normalize_tactical_map_overlay(bot):
         return defer_setup()
     try:
@@ -3227,11 +3228,8 @@ def configure_opening_autopilot(
                 logger.info("暂停后新截图确认自动驾驶已启用；接续已有航线")
                 return True
             setattr(bot, "_opening_autopilot_retry_pending", False)
-        # FULL belongs to the visible HUD: press it during preparation,
-        # before waiting for the match clock to start counting.
-        image = verify_opening_engine(bot, image, should_stop)
-        if image is None:
-            return defer_setup() if operation_paused(bot) else False
+        # The live-HUD entry path primes FULL. Verify the actual order once
+        # on the other side of the phase check, not twice on two snapshots.
         clock_reader = getattr(bot.vision, "read_battle_clock_seconds", None)
         if callable(clock_reader):
             start_deadline = time.monotonic() + 60.0
@@ -3454,16 +3452,16 @@ def configure_opening_autopilot(
                     if geometry is not None:
                         logger.info("鼠标移到画面中央后 M 图格线测量成功")
                         break
-            if geometry is None:
+            grid_missing = geometry is None
+            if grid_missing:
                 _save_navigation_debug(bot, f"tactical_grid_unconfirmed_{attempt_number}", latest_map)
                 frame_monitor.note_event(bot.vision, "m_map_grid_missing",
                                          f"attempt={attempt_number}")
-                logger.warning("第 %s/%s 次最新 M 图格线无法测量；不点击，安全关闭后重新采样", attempt_number, TACTICAL_MAP_MAX_ATTEMPTS)
-                if not normalize_tactical_map_overlay(bot):
-                    return defer_setup()
-                continue
-            zones = getattr(bot, "_battle_capture_zone_layout", None) or opening_caps(
-                bot.vision, tactical_static_frames, player_normalized)
+                logger.warning(
+                    "第 %s/%s 次最新 M 图格线无法测量；改用方向估计兜底点击，不再空等", attempt_number, TACTICAL_MAP_MAX_ATTEMPTS)
+            zones = getattr(bot, "_battle_capture_zone_layout", None) or (
+                opening_caps(bot.vision, tactical_static_frames, player_normalized)
+                if not grid_missing else [])
             current = player_normalized
             pose = None
             if land is not None:
@@ -3495,7 +3493,8 @@ def configure_opening_autopilot(
             # pull keeps the leg near the middle instead of at the far edge.
             spawn = player_normalized
             source = "本舰"
-            centroid = friendly_centroid_normalized(latest_map, geometry)
+            centroid = (friendly_centroid_normalized(latest_map, geometry)
+                        if geometry is not None else None)
             if centroid is not None and math.hypot(.5 - centroid[0], .5 - centroid[1]) >= .08:
                 spawn = centroid
                 source = "己方舰群质心"
@@ -3544,42 +3543,73 @@ def configure_opening_autopilot(
                 # target back toward the ship and jitter it so the next click
                 # lands on a different water cell instead of repeating.
                 import random as _random
-                step = min(.45, .10 * route_attempt)
                 rng = _random.Random(route_attempt * 7919)
-                normalized_target = (
-                    max(.10, min(.90, normalized_target[0] + (current[0] - normalized_target[0]) * step + rng.uniform(-.02, .02))),
-                    max(.10, min(.90, normalized_target[1] + (current[1] - normalized_target[1]) * step + rng.uniform(-.02, .02))),
-                )
-                logger.info("第 %s 次落点回退 %.0f%% 并微调为 %s",
-                            route_attempt + 1, step * 100,
-                            tuple(round(v, 3) for v in normalized_target))
-            safe = water_target(latest_map, geometry, land, current,
-                                normalized_target, cap_radius=cap["radius"] if cap else 0.)
-            leg = safe_leg(latest_map, geometry, land, current, safe) if safe else None
-            if leg and tried_targets and math.dist(current, leg) >= math.dist(current, tried_targets[-1]) - .012:
-                # Shorten the actual first leg, not the cap on the far side
-                # of an island. Check its clearance again before dispatch.
-                shorter = water_target(latest_map, geometry, land, current,
-                                       leg, tried=tried_targets, cap_radius=cap["radius"] if cap else 0.)
-                leg = safe_leg(latest_map, geometry, land, current, shorter) if shorter else None
-            if leg is None and safe is not None:
-                # The destination itself already passed the open-water test;
-                # only the straight line to it is blocked (islands near the
-                # spawn are deliberately excluded from the route planner's
-                # mask). The game's own autopilot lays its route around
-                # coastlines from any water click, so refusing the whole click
-                # here just strands the ship at the spawn on island-heavy
-                # maps and forces the A/D fallback for the entire battle.
-                logger.info("直达航段被岸线遮挡，改为已验证的水面终点 %s", safe)
-                leg = safe
+                if grid_missing:
+                    # No grid at all: keep the directional estimate for the
+                    # first tries, then fall back to the map centre and search
+                    # an expanding ring so every attempt lands somewhere new
+                    # instead of stalling on an unmeasurable map.
+                    center_attempt = max(2, TACTICAL_MAP_MAX_ATTEMPTS // 2)
+                    base = (.5, .5) if route_attempt >= center_attempt else normalized_target
+                    radius = (0. if route_attempt == center_attempt
+                              else min(.20, .04 + .035 * (route_attempt - 1)))
+                    angle = rng.uniform(0., 2. * math.pi)
+                    normalized_target = (
+                        max(.16, min(.84, base[0] + radius * math.cos(angle))),
+                        max(.16, min(.84, base[1] + radius * math.sin(angle))),
+                    )
+                    logger.info(
+                        "第 %s 次兜底随机落点：基准 %s，半径 %.0f%%，目标 %s",
+                        route_attempt + 1,
+                        "地图中央" if base == (.5, .5) else "方向估计",
+                        radius * 100,
+                        tuple(round(v, 3) for v in normalized_target),
+                    )
+                else:
+                    step = min(.45, .10 * route_attempt)
+                    normalized_target = (
+                        max(.10, min(.90, normalized_target[0] + (current[0] - normalized_target[0]) * step + rng.uniform(-.02, .02))),
+                        max(.10, min(.90, normalized_target[1] + (current[1] - normalized_target[1]) * step + rng.uniform(-.02, .02))),
+                    )
+                    logger.info("第 %s 次落点回退 %.0f%% 并微调为 %s",
+                                route_attempt + 1, step * 100,
+                                tuple(round(v, 3) for v in normalized_target))
+            safe = None
+            leg = None
+            if geometry is not None:
+                safe = water_target(latest_map, geometry, land, current,
+                                    normalized_target, cap_radius=cap["radius"] if cap else 0.)
+                leg = safe_leg(latest_map, geometry, land, current, safe) if safe else None
+                if leg and tried_targets and math.dist(current, leg) >= math.dist(current, tried_targets[-1]) - .012:
+                    # Shorten the actual first leg, not the cap on the far side
+                    # of an island. Check its clearance again before dispatch.
+                    shorter = water_target(latest_map, geometry, land, current,
+                                           leg, tried=tried_targets, cap_radius=cap["radius"] if cap else 0.)
+                    leg = safe_leg(latest_map, geometry, land, current, shorter) if shorter else None
+                if leg is None and safe is not None:
+                    # The destination itself already passed the open-water test;
+                    # only the straight line to it is blocked (islands near the
+                    # spawn are deliberately excluded from the route planner's
+                    # mask). The game's own autopilot lays its route around
+                    # coastlines from any water click, so refusing the whole click
+                    # here just strands the ship at the spawn on island-heavy
+                    # maps and forces the A/D fallback for the entire battle.
+                    logger.info("直达航段被岸线遮挡，改为已验证的水面终点 %s", safe)
+                    leg = safe
             if leg is None:
+                # Never leave the ship without a click. Without a reliable
+                # water mask, send the direction estimate and let the game's
+                # router reject or reroute it; the next attempt jitters.
                 _save_navigation_debug(bot, f"tactical_no_water_{attempt_number}", latest_map)
-                logger.warning("第 %s/%s 次目标或回退航点无足够水面净空，不点击", attempt_number, TACTICAL_MAP_MAX_ATTEMPTS)
-                if not normalize_tactical_map_overlay(bot):
-                    return defer_setup()
-                continue
-            logger.info("M 图目标%s %s，已核实水面航点 %s", "占领点" if cap else "敌方半区",
-                        normalized_target, safe)
+                logger.warning(
+                    "第 %s/%s 次目标或回退航点无足够水面净空；仍按兜底目标 %s 点击",
+                    attempt_number, TACTICAL_MAP_MAX_ATTEMPTS,
+                    tuple(round(v, 3) for v in normalized_target))
+                leg = normalized_target
+            logger.info("M 图目标%s %s，%s", "占领点" if cap else "敌方半区",
+                        normalized_target,
+                        f"已核实水面航点 {safe}" if safe is not None
+                        else "兜底点击（格线/水面未核实）")
             if safe is not None and math.dist(leg, normalized_target) > .18:
                 # A detour that far from the requested point is a different
                 # destination (the ship runs to a map edge). Click the
@@ -3592,7 +3622,7 @@ def configure_opening_autopilot(
                     tuple(round(v, 3) for v in safe),
                 )
                 leg = safe
-            intermediate = math.dist(leg, safe) > .012
+            intermediate = safe is not None and math.dist(leg, safe) > .012
             if intermediate:
                 logger.info("直达航段穿过岸线安全余量；先到绕岛转向点 %s", leg)
             normalized_target = leg
@@ -5757,7 +5787,8 @@ def run():
                     minimap_islands=[]
                     if analysis is None
                     else analysis.minimap_islands,
-                    minimap_trail=[list(point) for point in getattr(active_bot, "_minimap_trail", ())],
+                    minimap_trail=[list(point) if point is not None else None
+                                   for point in getattr(active_bot, "_minimap_trail", ())],
                     navigation_source="unknown"
                     if analysis is None
                     else analysis.navigation_source,
