@@ -14,7 +14,7 @@ for(const [key,name,value,min,max] of [
 }
 for(const [id,m] of Object.entries(helmMaps))el('maps').add(new Option(m.name,id));
 el('maps').value=Object.keys(helmMaps).find(id=>helmMaps[id].name.includes('Rio'))||el('maps').value;
-let land,mask,ship,trail,playing=false,gear=1,locked=0,last=0,trailTime=0,status='';
+let land,mask,ship,trail,playing=false,gear=1,locked=0,last=0,trailTime=0,status='',simClock=0;
 let selected=false,drag=null,goal=null,placing=false,auto=false;
 function blocked(x,y){
  const px=Math.floor(x/span*1024),py=Math.floor(y/span*1024);
@@ -35,8 +35,9 @@ function reset(){
   if(spawn)break;
  }
  if(!spawn)throw Error('没有可用水域起点');
- ship={...spawn,h:0,v:0,r:0,w:0};trail=[spawn];gear=1;locked=0;trailTime=0;status='';
-goal=null;placing=false;auto=false;el('placeGoal').setAttribute('aria-pressed','false');el('autoDrive').setAttribute('aria-pressed','false');
+ ship={...spawn,h:0,v:0,r:0,w:0};trail=[spawn];gear=1;locked=0;trailTime=0;status='';simClock=0;
+spawnPoint={x:spawn.x,y:spawn.y};navGrid=null;navPath=null;navGoal=null;
+goal=null;placing=false;auto=false;el('autoDrive').setAttribute('aria-pressed','false');
  el('info').textContent=map.islands.length+' 片识别岛岸 · '+(map.score<0?'轮廓待核验':map.score<.5?'轮廓可信度较低':'已作图像对照');
  pause();draw()
 }
@@ -101,13 +102,14 @@ function bearingError(target){
 let avoidSide=0;
 function autoStep(){
  if(!goal)return;
- const dx=goal.x-ship.x,dy=goal.y-ship.y,dist=Math.hypot(dx,dy);
- if(dist<250){
+ const goalDist=Math.hypot(goal.x-ship.x,goal.y-ship.y);
+ if(goalDist<250){
   gear=1;auto=false;locked=0;status='已到达终点';
   el('autoDrive').setAttribute('aria-pressed','false');
   return;
  }
- const desired=Math.atan2(dy,dx);
+ const waypoint=pathWaypoint()||goal;
+ const desired=Math.atan2(waypoint.y-ship.y,waypoint.x-ship.x);
  let best=null,bestScore=-1;
  for(const deg of [0,5,-5,10,-10,15,-15,20,-20,26,-26,32,-32,40,-40,50,-50,65,-65,80,-80,100,-100,120,-120]){
   const heading=desired+deg*Math.PI/180;
@@ -119,8 +121,91 @@ function autoStep(){
  locked=clamp(bearingError(best)*2.5,-1,1);
  // Full ahead in open water; ease the telegraph only when the corridor is
  // already pinched so the ship can actually follow the chosen turn.
- gear=bestScore>=15?5:(bestScore>=10?3:2);
+ const error=Math.abs(bearingError(best));
+ gear=bestScore>=15?(error>=40?3:error>=20?4:5):(bestScore>=10?3:2);
 }
+const NAV=128;
+let navGrid=null,navPath=null,navGoal=null,spawnPoint=null;
+function navCell(x,y){return [clamp(Math.floor(x/span*NAV),0,NAV-1),clamp(Math.floor(y/span*NAV),0,NAV-1)]}
+function buildNavGrid(){
+ navGrid=new Uint8Array(NAV*NAV);
+ for(let y=0;y<NAV;y++)for(let x=0;x<NAV;x++){
+  navGrid[y*NAV+x]=blocked((x+.5)*span/NAV,(y+.5)*span/NAV)?1:0;
+ }
+}
+function nearestFree(cx,cy){
+ for(let r=0;r<=8;r++)for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){
+  if(Math.max(Math.abs(dx),Math.abs(dy))!==r)continue;
+  const x=cx+dx,y=cy+dy;
+  if(x>=0&&y>=0&&x<NAV&&y<NAV&&!navGrid[y*NAV+x])return [x,y];
+ }
+ return null;
+}
+function segmentClear(a,b){
+ const d=Math.hypot(b.x-a.x,b.y-a.y),h=Math.atan2(b.y-a.y,b.x-a.x);
+ for(let t=0;t<=d;t+=300){
+  for(const side of [-55,0,55]){
+   const x=a.x+t*Math.cos(h)-side*Math.sin(h);
+   const y=a.y+t*Math.sin(h)+side*Math.cos(h);
+   if(collision(x,y,h))return false;
+  }
+ }
+ return true;
+}
+function simplifyPath(start,points){
+ const out=[];let anchor=start,i=0;
+ while(i<points.length){
+  let picked=points.length-1;
+  for(let j=points.length-1;j>i;j--)if(segmentClear(anchor,points[j])){picked=j;break}
+  out.push(points[picked]);anchor=points[picked];i=picked+1;
+ }
+ return out;
+}
+function findPath(start,goal){
+ if(!navGrid)buildNavGrid();
+ const [sx,sy]=navCell(start.x,start.y),[gx,gy]=navCell(goal.x,goal.y);
+ const s=nearestFree(sx,sy),t=nearestFree(gx,gy);
+ if(!s||!t)return null;
+ const N=NAV*NAV,startId=s[1]*NAV+s[0],goalId=t[1]*NAV+t[0];
+ const gScore=new Float32Array(N).fill(Infinity),came=new Int32Array(N).fill(-1),closed=new Uint8Array(N);
+ const heap=[];const push=(id,f)=>{heap.push([f,id]);let i=heap.length-1;while(i){const p=(i-1)>>1;if(heap[p][0]<=heap[i][0])break;[heap[p],heap[i]]=[heap[i],heap[p]];i=p}};
+ const pop=()=>{const top=heap[0],last=heap.pop();if(heap.length){heap[0]=last;let i=0;for(;;){const l=i*2+1,r=l+1;let m=i;if(l<heap.length&&heap[l][0]<heap[m][0])m=l;if(r<heap.length&&heap[r][0]<heap[m][0])m=r;if(m===i)break;[heap[m],heap[i]]=[heap[i],heap[m]];i=m}}return top};
+ const heuristic=id=>{const x=id%NAV,y=(id/NAV)|0;return Math.hypot(x-t[0],y-t[1])};
+ gScore[startId]=0;push(startId,heuristic(startId));
+ while(heap.length){
+  const [,id]=pop();
+  if(closed[id])continue;
+  if(id===goalId)break;
+  closed[id]=1;
+  const x=id%NAV,y=(id/NAV)|0;
+  for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+   if(!dx&&!dy)continue;
+   const nx=x+dx,ny=y+dy;
+   if(nx<0||ny<0||nx>=NAV||ny>=NAV)continue;
+   const nid=ny*NAV+nx;
+   if(navGrid[nid]||closed[nid])continue;
+   if(dx&&dy&&(navGrid[y*NAV+nx]||navGrid[ny*NAV+x]))continue;
+   const tentative=gScore[id]+(dx&&dy?Math.SQRT2:1);
+   if(tentative<gScore[nid]){gScore[nid]=tentative;came[nid]=id;push(nid,tentative+heuristic(nid))}
+  }
+ }
+ if(came[goalId]===-1&&startId!==goalId)return null;
+ const cells=[];let cur=goalId;
+ while(true){cells.push([cur%NAV,(cur/NAV)|0]);if(cur===startId)break;cur=came[cur];if(cur===-1)return null}
+ cells.reverse();
+ return simplifyPath({x:start.x,y:start.y},cells.map(([x,y])=>({x:(x+.5)*span/NAV,y:(y+.5)*span/NAV})));
+}
+function pathWaypoint(){
+ if(!goal)return null;
+ if(navGoal!==goal){navGoal=goal;navPath=findPath(ship,goal)}
+ if(navPath&&navPath.length){
+  while(navPath.length&&Math.hypot(navPath[0].x-ship.x,navPath[0].y-ship.y)<350)navPath.shift();
+  if(navPath.length)return navPath[0];
+ }
+ return goal;
+}
+function refreshRate(){el('rateOut').textContent=Number(el('rate').value)+'×'}
+refreshRate();el('rate').oninput=refreshRate;
 function advance(dt){
  if(auto)autoStep();
  const u=keys.has('a')||keys.has('d')?Number(keys.has('d'))-Number(keys.has('a')):locked;
@@ -132,6 +217,7 @@ function advance(dt){
  const h=ship.h+ship.w*dt,x=ship.x+ship.v*Math.cos(h)*dt,y=ship.y+ship.v*Math.sin(h)*dt;
  if(collision(x,y,h)){ship.v=ship.w=0;gear=1;status='触岸，请换向退出';pause();return}
  Object.assign(ship,{x,y,h});if(Math.abs(ship.v)>1)status='';
+ simClock+=dt;
  trailTime+=dt;if(trailTime>=2){trail.push({x,y});if(trail.length>2400)trail.shift();trailTime=0}
 }
 function camera(){
@@ -163,7 +249,7 @@ canvas.onpointerdown=e=>{
   const y=cam.top+(e.clientY-rect.top)*cam.view/rect.height;
   if(blocked(x,y))status='终点必须在可航水域';
   else{
-   goal={x,y};
+   goal={x,y};navGoal=null;
    status=auto?'已更新终点':'终点已放置，点“自动前往”开始';
   }
   draw();return;
@@ -215,6 +301,7 @@ function draw(){
  meter.lastElementChild.style.left=pos+'%';
  el('reading').textContent=percent?(percent<0?'左 ':'右 ')+Math.abs(percent)+'%':'中舵';
  el('telemetry').textContent=[(ship.v/.514444).toFixed(1)+' kn','航向 '+Math.round(((ship.h*180/Math.PI+90)%360+360)%360)+'°',status].filter(Boolean).join(' · ');
+ el('simTime').textContent=Math.floor(simClock/60)+':'+String(Math.floor(simClock%60)).padStart(2,'0');
 }
 function frame(now){let dt=playing?Math.min(.12,(now-last)/1000)*Number(el('rate').value):0;last=now;
  while(playing&&dt>0){const tick=Math.min(.1,dt);advance(tick);dt-=tick}if(playing||status)draw();requestAnimationFrame(frame)}
@@ -230,16 +317,98 @@ window.addEventListener('keydown',e=>{
 window.addEventListener('keyup',e=>keys.delete(e.key.toLowerCase()));
 window.addEventListener('blur',pause);document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});
 el('maps').onchange=reset;el('zoom').onchange=()=>{draw();canvas.focus()};el('rate').onchange=()=>canvas.focus();el('reset').onclick=reset;el('play').onclick=toggle;
-el('placeGoal').onclick=()=>{
- status='点击海图任意可航水域放置终点';
- draw();canvas.focus();
-};
 el('autoDrive').onclick=()=>{
- if(!goal){status='请先放置终点';draw();return}
+ if(!goal){status='请先点击海图放置终点';draw();return}
  auto=!auto;el('autoDrive').setAttribute('aria-pressed',String(auto));
- if(auto){status='自动前往终点';ensurePlaying()}else{locked=0;status='已切回手动'}
+ if(auto){status='自动驾驶中';ensurePlaying()}else{locked=0;status='已切回手动'}
  draw();canvas.focus();
 };
+el('mapCycle').onclick=()=>{
+ const ids=Object.keys(helmMaps),index=ids.indexOf(el('maps').value);
+ el('maps').value=ids[(index+1)%ids.length];
+ reset();
+};
+let training=false,trainAbort=false,trainStats=null,trainIndex=0,trainTotal=0,trainSaved=null;
+function newTrainStats(){return{success:0,collision:0,stuck:0,timeout:0,nopath:0,successTime:0}}
+function randomTrainingGoal(){
+ for(let k=0;k<200;k++){
+  const x=(.05+Math.random()*.9)*span,y=(.05+Math.random()*.9)*span;
+  if(blocked(x,y))continue;
+  const away=Math.hypot(x-spawnPoint.x,y-spawnPoint.y);
+  if(away<4000||away>16000)continue;
+  return {x,y};
+ }
+ return null;
+}
+function runTrainingEpisode(){
+ ship={...spawnPoint,h:0,v:0,r:0,w:0};trail=[{x:ship.x,y:ship.y}];trailTime=0;simClock=0;
+ gear=5;locked=0;avoidSide=0;auto=true;status='';playing=false;navGoal=null;navPath=null;
+ let picked=null;
+ for(let k=0;k<3&&!picked;k++){
+  const candidate=randomTrainingGoal();
+  if(!candidate)continue;
+  const path=findPath(ship,candidate);
+  if(path&&path.length){picked=candidate;navPath=path}
+ }
+ if(!picked){trainStats.nopath++;return}
+ goal=picked;navGoal=picked;
+ let lastDistance=Math.hypot(goal.x-ship.x,goal.y-ship.y),slowSeconds=0;
+ for(let step=0;step<7500;step++){
+  if(step%5===0)autoStep();
+  advance(0.2);
+  if(status.includes('触岸')){trainStats.collision++;return}
+  if(!auto){trainStats.success++;trainStats.successTime+=step*.2;return}
+  if(step%25===0){
+   const distance=Math.hypot(goal.x-ship.x,goal.y-ship.y);
+   if(distance>lastDistance-1&&(ship.v/.514444)<2)slowSeconds+=5;
+   else slowSeconds=0;
+   lastDistance=distance;
+   if(slowSeconds>=20){trainStats.stuck++;return}
+  }
+ }
+ trainStats.timeout++;
+}
+function reportTraining(){
+ const s=trainStats||newTrainStats(),done=Math.max(1,trainIndex);
+ el('trainStatus').textContent=
+  `${trainIndex}/${trainTotal} 轮 · 成功 ${s.success} (${(s.success/done*100).toFixed(1)}%)`
+  +` · 触岸 ${s.collision} · 卡住 ${s.stuck} · 超时 ${s.timeout} · 无路 ${s.nopath}`
+  +` · 平均 ${(s.successTime/Math.max(1,s.success)).toFixed(0)} s`;
+}
+function restoreAfterTraining(){
+ training=false;
+ if(trainSaved){
+  Object.assign(ship,trainSaved.ship);goal=trainSaved.goal;auto=trainSaved.auto;
+  simClock=trainSaved.simClock;trail=trainSaved.trail;navGoal=null;navPath=null;playing=false;
+  el('play').textContent='开始 / 继续';
+  el('autoDrive').setAttribute('aria-pressed',String(auto));
+  draw();
+ }
+}
+function trainChunk(){
+ if(!training)return;
+ if(trainAbort){restoreAfterTraining();return}
+ const started=performance.now();
+ while(trainIndex<trainTotal&&performance.now()-started<20){
+  runTrainingEpisode();trainIndex++;
+ }
+ reportTraining();
+ if(trainIndex<trainTotal)setTimeout(trainChunk,0);
+ else restoreAfterTraining();
+}
+function startTraining(){
+ if(training)return;
+ trainTotal=clamp(parseInt(el('trainRounds').value,10)||1000,10,5000);
+ pause();auto=false;el('autoDrive').setAttribute('aria-pressed','false');
+ trainSaved={ship:{...ship},goal,auto,simClock,trail:trail.map(point=>({...point}))};
+ buildNavGrid();spawnPoint=spawnPoint||{x:ship.x,y:ship.y};
+ trainStats=newTrainStats();trainIndex=0;trainAbort=false;training=true;
+ trainChunk();
+}
+el('trainStart').onclick=startTraining;
+el('trainStop').onclick=()=>{trainAbort=true};
+el('trainClear').onclick=()=>{if(!training){trainStats=null;el('trainStatus').textContent='未开始'}};
+for(const button of document.querySelectorAll('[data-rounds]'))button.onclick=()=>{el('trainRounds').value=button.dataset.rounds};
 function fitControls(){
  const panel=document.querySelector('aside'),box=el('controls'),css=getComputedStyle(panel);
  const available=panel.clientHeight-parseFloat(css.paddingTop)-parseFloat(css.paddingBottom);

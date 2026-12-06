@@ -34,3 +34,8 @@ legend{padding:0;margin-bottom:6px}
 #maps{min-width:0;max-width:75%}.pair{justify-content:space-between}input{width:90px}small{display:block;font-size:12px}
 @media(max-width:620px) and (orientation:portrait){main{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) min(55%,385px)}aside{border-left:0;border-top:1px solid var(--line,#ddd);padding:8px 14px}fieldset{margin-top:8px}nav{margin-bottom:6px}}
 canvas{touch-action:none}#bearingForm{display:flex;align-items:center;gap:8px}#poseEditor small{margin-top:4px}
+.rateLabel{display:flex;align-items:center;gap:8px;width:100%}
+.rateLabel input[type=range]{flex:1;width:auto;padding:0;border:0;background:transparent;accent-color:var(--accent,#d9b24c)}
+.rateLabel output{min-width:34px;text-align:right;font-variant-numeric:tabular-nums}
+#trainStatus{font-weight:400;color:var(--muted,#647078);white-space:pre-line}
+#trainRounds{width:100px}
