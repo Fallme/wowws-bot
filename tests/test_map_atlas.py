@@ -1,6 +1,9 @@
 """Fixed-map atlas matching for the tactical coastline layer."""
+import math
+
 import pytest
 
+from bot import BattleBot
 from core.map_atlas import match_map
 
 RECTS_ONE = [
@@ -47,3 +50,20 @@ def test_unknown_coastline_falls_back_to_live_detection():
 
 def test_too_few_islands_are_not_matched():
     assert match_map(detected_from(ATLAS["m1"])[:5], atlas=ATLAS) is None
+
+
+def test_huge_round_contour_is_removed_even_without_zone_data():
+    disc = {"points": [[0.5 + 0.2 * math.cos(a), 0.5 + 0.2 * math.sin(a)]
+                       for a in [i * math.pi / 8 for i in range(16)]]}
+    assert BattleBot._strip_capture_rings([disc], []) == []
+
+
+def test_capture_ring_is_removed_but_islands_inside_the_zone_are_kept():
+    ring = {"points": [[0.5 + 0.2 * math.cos(a), 0.5 + 0.2 * math.sin(a)]
+                       for a in [i * math.pi / 8 for i in range(16)]]}
+    small = {"points": [[0.56, 0.56], [0.58, 0.56], [0.58, 0.58], [0.56, 0.58]]}
+    zones = [{"position": (0.5, 0.5), "radius": 0.2}]
+
+    kept = BattleBot._strip_capture_rings([ring, small], zones)
+
+    assert kept == [small]

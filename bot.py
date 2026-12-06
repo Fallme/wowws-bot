@@ -1114,6 +1114,15 @@ class BattleBot:
                     tactical_map.shape,
                 )
 
+        before = len(self._battle_map_islands)
+        self._battle_map_islands = self._strip_capture_rings(
+            self._battle_map_islands, self._battle_capture_zone_layout,
+        )
+        if len(self._battle_map_islands) != before:
+            logger.info(
+                "剔除 %s 个被误识别为岛屿的占领圈轮廓",
+                before - len(self._battle_map_islands),
+            )
         self._try_match_map_atlas()
         complete = bool(
             self._battle_map_islands and self._battle_capture_zone_layout
@@ -1389,6 +1398,47 @@ class BattleBot:
 
     def _minimap_pixels_to_km(self, minimap, pixel_distance):
         return self.vision.minimap_pixels_to_km(minimap, pixel_distance) * self.map_span_km / 50.0
+
+    @staticmethod
+    def _strip_capture_rings(islands, zones):
+        """Drop a coastline candidate that is really a capture-zone ring.
+
+        Snow maps draw the zone as a large pale disc; the terrain detector can
+        mistake its outer edge for an island roughly the size of the zone.
+        Real islands inside a zone are much smaller and are kept.
+        """
+        kept = []
+        for item in islands or ():
+            points = item.get("points") or []
+            if len(points) < 3:
+                kept.append(item)
+                continue
+            cx = sum(point[0] for point in points) / len(points)
+            cy = sum(point[1] for point in points) / len(points)
+            radius = max(math.hypot(point[0] - cx, point[1] - cy)
+                         for point in points)
+            xs = [point[0] for point in points]
+            ys = [point[1] for point in points]
+            width = max(xs) - min(xs)
+            height = max(ys) - min(ys)
+            # A very large, near-square contour is the zone disc even when no
+            # capture zone has been recognised yet.
+            ring = bool(
+                radius >= 0.12 and width > 0 and height > 0
+                and max(width, height) / max(min(width, height), 1e-6) <= 1.25
+            )
+            for zone in zones:
+                center = zone.get("position")
+                zone_radius = float(zone.get("radius") or 0.0)
+                if center is None or zone_radius <= 0:
+                    continue
+                if (math.dist((cx, cy), tuple(center)) <= zone_radius * 1.08
+                        and abs(radius - zone_radius) <= zone_radius * 0.35):
+                    ring = True
+                    break
+            if not ring:
+                kept.append(item)
+        return kept
 
     def _try_match_map_atlas(self):
         """Adopt the fixed coastline layer once enough islands agree."""
@@ -1822,6 +1872,10 @@ class BattleBot:
                                 "小地图逐像素多帧确认山体: %s 个轮廓；后续低频补全",
                                 len(self._battle_map_islands),
                             )
+                        self._battle_map_islands = self._strip_capture_rings(
+                            self._battle_map_islands,
+                            self._battle_capture_zone_layout,
+                        )
                         self._try_match_map_atlas()
                 else:
                     detected_islands = []
