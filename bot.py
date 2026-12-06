@@ -1300,8 +1300,50 @@ class BattleBot:
         analysis.navigation_target_normalized = (0.5, 0.5)
         analysis.navigation_source = "minimap_center"
 
+    def _apply_nearest_capture_objective(self, analysis: BattleAnalysis) -> bool:
+        """Send the closed-loop fallback to a real objective, not the map edge.
+
+        The old generic route advanced across the map along the spawn axis,
+        which could point at open water past the last capture point. Prefer
+        the nearest red/white point, then any point, and only fall back to the
+        centre when no point layout is known.
+        """
+        zones = [zone for zone in self._battle_capture_zone_layout
+                 if zone.get("position") is not None]
+        position = analysis.minimap_player_normalized
+        if not zones or position is None:
+            return False
+        def preference(zone):
+            friendly = 1 if zone.get("state") == "friendly" else 0
+            return (friendly, math.dist(position, zone["position"]))
+        zone = min(zones, key=preference)
+        center = tuple(zone["position"])
+        radius = max(.02, float(zone.get("radius", .05)))
+        distance = math.dist(position, center)
+        analysis.navigation_target_normalized = center
+        analysis.navigation_source = "capture_zone_objective"
+        analysis.capture_zone_center_normalized = center
+        analysis.capture_zone_radius_normalized = radius
+        analysis.capture_zone_label = str(zone.get("label", ""))
+        analysis.capture_point_distance_km = distance * self.map_span_km
+        heading = analysis.minimap_heading
+        if heading is not None:
+            dx, dy = center[0] - position[0], center[1] - position[1]
+            analysis.capture_point_bearing = math.atan2(
+                heading[0] * dy - heading[1] * dx,
+                heading[0] * dx + heading[1] * dy,
+            ) / math.pi
+        inside = distance <= radius * .96
+        analysis.inside_capture_point = inside
+        analysis.route_phase = "station" if inside else "transit"
+        analysis.route_arrived = inside
+        analysis.route_progress = 1.0 if inside else analysis.route_progress
+        return True
+
     def _apply_generic_objective(self, analysis: BattleAnalysis):
         """Go inward, then keep advancing across mid-map instead of orbiting."""
+        if self._apply_nearest_capture_objective(analysis):
+            return
         self._apply_map_center_objective(analysis)
         position, heading = analysis.minimap_player_normalized, analysis.minimap_heading
         if analysis.player_pose_cached or position is None or heading is None:
