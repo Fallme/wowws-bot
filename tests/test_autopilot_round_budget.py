@@ -82,6 +82,9 @@ def test_fresh_control_handoff_preserves_budget_consumed_during_loading(setup):
     exhaust_opening_budget(setup)
     assert main.run_battle(bot, resume_existing=False) is True
     assert bot.reset.call_args.kwargs["preserve_static_map"] is True
+    # The handoff reasserted FULL just before reset; reset must not send STOP
+    # and undo that fresh telegraph.
+    assert bot.reset.call_args.kwargs["preserve_movement"] is True
     assert len(state.clicks) == 3
     assert bot._tactical_map_attempts_used == 3
     bot.enable_generic_center_route.assert_called_once()

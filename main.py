@@ -2597,7 +2597,8 @@ def run_battle(
     else:
         try:
             bot.reset(
-                preserve_movement=(preconfigured_autopilot or prestarted_motion),
+                preserve_movement=(preconfigured_autopilot or prestarted_motion
+                                   or resume_motion_reasserted),
                 preserve_static_map=(preconfigured_autopilot or opening_autopilot_attempted or bool(
                     getattr(bot, "_opening_autopilot_retry_pending", False))),
             )
