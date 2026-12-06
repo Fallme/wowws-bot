@@ -84,7 +84,7 @@ class StuckRecoveryController:
 
     def forced_turn(self, now):
         """Rudder side to hold after the same recovery spot repeated."""
-        if now < self._forced_until:
+        if self.reverse_until is None and now < self._forced_until:
             return self._forced_side
         return 0
 
@@ -162,8 +162,9 @@ class StuckRecoveryController:
             # The previous replan drove straight back into the same obstacle.
             # Force the opposite turn so the next route starts elsewhere.
             self.recovery_loops += 1
-            self._forced_side = -self.active_side if self.active_side else -self.preferred_side
-            self._forced_until = now + self.escape_turn_seconds
+            self._forced_side = (self.active_side if escape_rudder is not None and abs(escape_rudder) >= .2
+                                 else -self.active_side)
+            self._forced_until = 0.0  # The forward turn budget starts after reverse.
         else:
             self.recovery_loops = 0
             self._forced_side = 0
@@ -186,6 +187,8 @@ class StuckRecoveryController:
                 return RecoveryCommand(-1.0, 0.0, "reverse_clear")
             self._last_cycle_end = (now, self._last_position)
             self.cancel()
+            if self._forced_side:
+                self._forced_until = now + self.escape_turn_seconds
             self.cooldown_until = now + self.cooldown_seconds
             return RecoveryCommand(0.0, 0.0, "replan")
 

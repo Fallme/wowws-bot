@@ -166,6 +166,20 @@ def test_navigation_blocked_resamples_without_discarding_islands_or_driving_thro
     assert bot._last_movement_mode == "navigation_blocked"
 
 
+def test_blocked_long_route_allows_only_a_verified_half_speed_turn():
+    bot, backend = native_bot()
+    bot.opening_autopilot_active = False
+    frame = analysis(navigation_blocked=True, coast_checked=True, kinematic_rudder=-.8,
+                     kinematic_all_paths_blocked=False, kinematic_clearance_km=.5)
+    bot._execute_rules(frame, 104.0)
+    assert bot.last_movement_command.throttle == .5
+    assert backend.actual_notch == 2
+    assert any(key == "a" and action == "down" for action, key in backend.events)
+    frame.kinematic_all_paths_blocked = True
+    bot._execute_rules(frame, 105.0)
+    assert bot.last_movement_command is None and backend.actual_notch == 0
+
+
 def test_user_pause_prevents_even_reverse_input():
     bot, backend = native_bot()
     bot.stuck_recovery.begin_reverse(100)

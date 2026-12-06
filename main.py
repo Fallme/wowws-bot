@@ -1906,6 +1906,9 @@ def wait_for_battle(
                 ),
             )
             last_state = state
+        if (require_new_round and not opening_attempted and state in (ScreenState.BATTLE, ScreenState.UNKNOWN)
+                and not getattr(bot, "_opening_motion_prestarted", False)):
+            prime_visible_opening_order(bot, image)
         if state == ScreenState.LOADING:
             observe_battle_phase(bot, image, state)
             unknown_frames = 0
@@ -2099,16 +2102,7 @@ def wait_for_battle(
                         and not getattr(bot, "_opening_motion_prestarted", False)):
                     if operation_paused(bot):
                         continue
-                    ahead = (getattr(bot.gamepad, "reassert_full_speed", None)
-                             or getattr(bot.gamepad, "full_speed", None))
-                    if ahead is not None:
-                        try:
-                            ahead()
-                            setattr(bot, "_opening_motion_prestarted", True)
-                            logger.info("新局 HUD 已确认，已下发 FULL；等待车钟回读及玩家箭头")
-                        except RuntimeError:
-                            logger.info("前台或暂停互锁阻止开局加速，本帧不操作")
-                            continue
+                    prestart_opening_throttle(bot, image)
                 find_minimap = getattr(bot.vision, "find_minimap", None)
                 find_player_pose = getattr(
                     bot.vision,
@@ -2305,6 +2299,8 @@ def run_battle(
             bot._battle_phase_preparing_since = None
             bot._battle_phase_assumed_active = False
             return "resume_state"
+        if not resume_existing:
+            prime_visible_opening_order(bot, control_frame)
         if callable(getattr(bot.vision, "read_battle_clock_seconds", None)):
             phase = observe_battle_phase(bot, control_frame, control_state)
             measured_hud = getattr(bot.vision, "has_measured_battle_hud", None)
@@ -2553,7 +2549,9 @@ def run_battle(
             if operation_paused(bot) or not ensure_bound_game_foreground(bot):
                 return "resume_state"
             try:
-                if resynchronize is not None:
+                if not resume_existing and getattr(bot, "opening_order", 4) == 3:
+                    resume_motion_reasserted = apply_opening_order(bot, control_frame)
+                elif resynchronize is not None:
                     resynchronize()
                     resume_motion_reasserted = True
                 elif reassert is not None:
@@ -2568,7 +2566,7 @@ def run_battle(
                 logger.info("恢复驾驶时前台已变化，撤销本次操作并重新识别场景")
                 return "resume_state"
             if resume_motion_reasserted:
-                logger.info("战斗 HUD 已确认，立即重发全速前进，再配置自动航线")
+                logger.info("战斗 HUD 已确认，前进挡位已同步")
     preconfigured_autopilot = bool(
         getattr(bot, "_opening_autopilot_preconfigured", False)
     )
@@ -2728,7 +2726,10 @@ def run_battle(
 
     if not autopilot_set and not dead_at_start:
         synchronize = getattr(bot, "_resynchronize_forward_controls", None)
-        if synchronize is not None and not resume_motion_reasserted:
+        asymmetric_opening = not resume_existing and getattr(bot, "opening_order", 4) == 3
+        if asymmetric_opening and not resume_motion_reasserted:
+            resume_motion_reasserted = apply_opening_order(bot, bot.vision.grab(bot.hwnd))
+        if not asymmetric_opening and synchronize is not None and not resume_motion_reasserted:
             # The failed M-map attempt may have changed the actual game helm.
             # Set the forward telegraph and release any automation-held rudder.
             synchronize()
@@ -2740,7 +2741,7 @@ def run_battle(
             enable_center_route(
                 "战术地图自动航行设置失败，通用驾驶向地图中央接管"
             )
-        if not resume_motion_reasserted:
+        if not asymmetric_opening and not resume_motion_reasserted:
             reassert = getattr(bot.gamepad, "reassert_full_speed", None)
             if reassert is not None:
                 reassert()
@@ -3005,13 +3006,30 @@ def tactical_map_local_point(
     )
 
 
-def prestart_opening_throttle(bot: BattleBot, image) -> bool:
-    """Press FULL during the static 20:00 preparation phase.
+def prime_visible_opening_order(bot, image):
+    if getattr(bot, "_opening_motion_prestarted", False):
+        return
+    read = getattr(bot.vision, "read_engine_order", None)
+    observed = read(image) if callable(read) else None
+    if observed in (-1, 0, 1, 2, 3, 4):
+        prestart_opening_throttle(bot, image, observed)
 
-    The preparation HUD is already the real battle UI; waiting for the clock
-    to tick wastes the first seconds of the match. The loading/start page is
-    still excluded because W must not be sent there.
-    """
+
+def apply_opening_order(bot, image, observed=None):
+    target = getattr(bot, "opening_order", 4)
+    gamepad = getattr(bot, "gamepad", None)
+    if target == 3:
+        if observed is None:
+            observed = bot.vision.read_engine_order(image)
+        return gamepad.set_order_from_hud(observed, 3) if observed is not None else False
+    ahead = getattr(gamepad, "reassert_full_speed", None) or getattr(gamepad, "full_speed", None)
+    if ahead is None:
+        return False
+    return ahead() is not False
+
+
+def prestart_opening_throttle(bot: BattleBot, image, observed=None) -> bool:
+    """Prime the mode-specific telegraph once the battle HUD is visible."""
     if getattr(bot, "opening_autopilot_active", False):
         return True
     if getattr(bot, "_opening_motion_prestarted", False):
@@ -3020,20 +3038,14 @@ def prestart_opening_throttle(bot: BattleBot, image) -> bool:
         return False
     if operation_paused(bot) or loading_start_confirmed(bot, image):
         return False
-    gamepad = getattr(bot, "gamepad", None)
-    if gamepad is None:
-        return False
-    ahead = (getattr(gamepad, "reassert_full_speed", None)
-             or getattr(gamepad, "full_speed", None))
-    if ahead is None:
-        return False
     try:
-        ahead()
+        if not apply_opening_order(bot, image, observed):
+            return False
     except RuntimeError:
         logger.info("前台或暂停互锁阻止准备阶段加速，本帧不操作")
         return False
     setattr(bot, "_opening_motion_prestarted", True)
-    logger.info("准备阶段（20:00 计时未递减）HUD 已确认，提前下发 FULL")
+    logger.info("开局 HUD 已确认，设置车钟 %s/4", getattr(bot, "opening_order", 4))
     return True
 
 
@@ -3192,10 +3204,11 @@ def friendly_centroid_normalized(image, geometry):
 
 
 def verify_opening_engine(bot, image, should_stop=None):
-    """Verify FULL on a fresh, live HUD before placing the first waypoint."""
+    """Verify the selected mode’s starting order before placing the first waypoint."""
     read = getattr(bot.vision, "read_engine_order", None)
     if not callable(read):  # Legacy/observation-only adapters.
         return image
+    target = getattr(bot, "opening_order", 4)
     corrected = False
     for attempt in range(4):
         if operation_paused(bot) or (should_stop and should_stop()):
@@ -3203,22 +3216,22 @@ def verify_opening_engine(bot, image, should_stop=None):
         if classify_battle_continuity_screen(bot, image) != ScreenState.BATTLE:
             return None
         order = read(image)
-        if order == 4 or (order in (-1, 0, 1, 2, 3) and not corrected):
+        if order == target or (order in (-1, 0, 1, 2, 3, 4) and not corrected):
             hp = bot.vision.read_health_fraction(image, getattr(getattr(bot, "distance_reader", None), "backend", None))
             if hp is None or not 0 < hp <= 1 or operation_paused(bot):
                 return None
-            if order == 4:
+            if order == target:
                 return image
-            bot.gamepad.reassert_full_speed()
+            apply_opening_order(bot, image, order)
             corrected = True
-            logger.info("开局车钟回读为 %s，补发一次 FULL，确认后才开地图", order)
+            logger.info("开局车钟回读为 %s，调整至 %s/4，确认后才开地图", order, target)
         if attempt < 3:
             time.sleep(.25)
             try:
                 image = bot.vision.grab(bot.hwnd)
             except (CaptureFault, RuntimeError):
                 return None
-    logger.warning("开局未能确认 FULL；不点击原生航点")
+    logger.warning("开局未能确认 %s/4；不点击原生航点", target)
     return None
 
 
@@ -4900,6 +4913,7 @@ def run():
     logger.info("找到游戏窗口: %s", title)
     logger.info("窗口坐标: %s", rect)
     bot = BattleBot(hwnd, ship_config)
+    bot.opening_order = 3 if mode == "asymmetric" else 4
     # One capture per control cycle: the bot's own analyse -> act loop already
     # yields a frame before every decision. A separate sampler would grab
     # frames while the previous OCR was still running.

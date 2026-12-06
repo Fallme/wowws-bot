@@ -29,6 +29,10 @@ class BattlePhaseTracker:
             # while a fresh frame still confirms the battle HUD.
             return BattlePhase.ACTIVE if self.active else BattlePhase.UNKNOWN
         if clock == self.duration_seconds:
+            if self.active:
+                # One OCR outlier must not send an ongoing round back to
+                # preparation. Loading/port/results reset the latch instead.
+                return BattlePhase.ACTIVE
             self.previous = (clock, now)
             self.active = False
             return BattlePhase.PREPARING

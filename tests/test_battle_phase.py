@@ -33,6 +33,14 @@ def test_new_match_resets_active_evidence():
     assert tracker.observe(ScreenState.BATTLE, 1200, 4) == BattlePhase.PREPARING
 
 
+def test_ocr_20_minute_outlier_does_not_unlatch_an_active_battle():
+    tracker = BattlePhaseTracker()
+    tracker.observe(ScreenState.BATTLE, 1170, 1)
+    assert tracker.observe(ScreenState.BATTLE, 1169, 2) == BattlePhase.ACTIVE
+    assert tracker.observe(ScreenState.BATTLE, 1200, 3) == BattlePhase.ACTIVE
+    assert tracker.observe(ScreenState.BATTLE, 1167, 4) == BattlePhase.ACTIVE
+
+
 @pytest.mark.parametrize("previous,current,elapsed", [(1200, 900, 1), (1199, 1198, 0), (1199, 1198, 20)])
 def test_clock_jump_or_stale_sample_cannot_confirm_start(previous, current, elapsed):
     tracker = BattlePhaseTracker()
