@@ -97,7 +97,6 @@ _KEYBOARD_VKS = tuple(
     + [0x08, 0x09, 0x0D, 0x1B, 0x20, 0x25, 0x26, 0x27, 0x28,
        0x10, 0x11, 0x12, 0x14, 0x5B, 0x5C, 0x2C, 0x2E, 0x2D, 0x24, 0x23]
     + list(range(0xA0, 0xA6))        # L/R Shift、Ctrl、Alt
-    + list(range(0x70, 0x7C))        # F1-F12
     + [0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xDB, 0xDC, 0xDD, 0xDE, 0xE2]
 )
 
@@ -299,11 +298,10 @@ class UserInterventionMonitor:
 
     def _note_user_intervention(self, now: float, *, trigger: str) -> None:
         """Extend the quiet-period pause for one verified user action."""
-        if (
-            self.intervention_started_at is None
-            or self.last_user_input_at is None
-            or now - self.last_user_input_at > self.pause_seconds
-        ):
+        if (not self.latched and (
+                self.intervention_started_at is None
+                or self.last_user_input_at is None
+                or now - self.last_user_input_at > self.pause_seconds)):
             self.intervention_started_at = now
         was_paused = self.pause_until > now
         self.last_trigger = trigger
