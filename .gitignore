@@ -34,3 +34,6 @@ Desktop.ini
 # Secrets
 *.env
 credentials/
+
+# Local app/session config
+.claude/
