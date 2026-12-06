@@ -11,7 +11,7 @@ from core.vision import ScreenState
     ([4], 1., False, True, 0),
     ([0, 0, 4], 1., False, True, 1),
     ([0, 0, 0, 0], 1., False, False, 1),
-    ([None] * 4, 1., False, False, 0),
+    ([None] * 4, 1., False, False, 1),
     ([0], 0., False, False, 0),
     ([4], 0., False, False, 0),
     ([0], 1., True, False, 0),

@@ -3123,6 +3123,15 @@ def verify_opening_engine(bot, image, should_stop=None):
         if classify_battle_continuity_screen(bot, image) != ScreenState.BATTLE:
             return None
         order = read(image)
+        if order is None and not corrected:
+            # Preparation can render the HUD before the dial is legible;
+            # press FULL once anyway, then keep confirming.
+            try:
+                bot.gamepad.reassert_full_speed()
+                corrected = True
+                logger.info("车钟暂不可读，准备阶段先补发一次 FULL")
+            except Exception:
+                pass
         if order == 4 or (order in (-1, 0, 1, 2, 3) and not corrected):
             hp = bot.vision.read_health_fraction(image, getattr(getattr(bot, "distance_reader", None), "backend", None))
             if hp is None or not 0 < hp <= 1 or operation_paused(bot):
@@ -3166,9 +3175,21 @@ def configure_opening_autopilot(
     if operation_paused(bot):
         return defer_setup()
     if getattr(bot, "opening_autopilot_active", False) is True:
-        # This call did not configure a new route or spend another attempt.
-        # Leave the existing ownership flag intact.
-        return False
+        # The route is already owned by the game. Report success — unless the
+        # ship was left at STOP, in which case re-run the setup so FULL is
+        # verified before the waypoint is placed again.
+        read_order = getattr(bot.vision, "read_engine_order", None)
+        order = None
+        try:
+            if callable(read_order) and getattr(bot, "last_analysis", None) is not None:
+                order = read_order(bot.last_analysis.image)
+        except Exception:
+            order = None
+        if order == 4:
+            logger.info("原生航线已生效且车钟为 FULL，无需重复设置航点")
+            return True
+        logger.info("原生航线存在但车钟回读=%s，重新确认 FULL 并重设航点", order)
+        setattr(bot, "opening_autopilot_active", False)
     if not normalize_tactical_map_overlay(bot):
         return defer_setup()
     try:
@@ -3205,6 +3226,11 @@ def configure_opening_autopilot(
                 logger.info("暂停后新截图确认自动驾驶已启用；接续已有航线")
                 return True
             setattr(bot, "_opening_autopilot_retry_pending", False)
+        # FULL belongs to the visible HUD: press it during preparation,
+        # before waiting for the match clock to start counting.
+        image = verify_opening_engine(bot, image, should_stop)
+        if image is None:
+            return defer_setup() if operation_paused(bot) else False
         clock_reader = getattr(bot.vision, "read_battle_clock_seconds", None)
         if callable(clock_reader):
             start_deadline = time.monotonic() + 60.0
@@ -5077,6 +5103,11 @@ def run():
                 # valid continuation and may close this exact round once.
                 round_in_progress=(round_locked and not round_result_seen),
             )
+            if current_scene == ScreenState.UNKNOWN and operation_paused(bot):
+                # A pause froze the recovery frames; do not mistake that for
+                # an unknown pre-battle page (login-ad recovery) and fail.
+                time.sleep(0.5)
+                continue
             if (current_scene == ScreenState.UNKNOWN and not round_locked
                     and not ship_locked and completed_rounds == 0):
                 stage = ("after_reward" if getattr(bot, "_login_daily_reward_seen", False)
@@ -5615,7 +5646,10 @@ def run():
                 )
                 if intervention_latched:
                     progress_state = "paused"
-                    progress_message = "用户持续操作已满20秒，已锁定暂停；等待网页点击继续"
+                    elapsed = int(max(0.0, float(getattr(
+                        active_bot.intervention, "continuous_seconds", lambda: 0.0)())))
+                    progress_message = (
+                        f"强制暂停中：已暂停 {elapsed} 秒；点击“继续”恢复")
                 elif intervention_active:
                     progress_state = "paused"
                     progress_message = (

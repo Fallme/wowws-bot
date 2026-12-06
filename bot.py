@@ -835,7 +835,14 @@ class BattleBot:
         if self._distance_ocr_async:
             self.rebuild_distance_ocr()
         if not preserve_movement:
-            self.gamepad.stop()
+            # Never drop an active native route to STOP: during the opener the
+            # telegraph must stay at FULL (the user rule: at least 1/2).
+            if getattr(self, "opening_autopilot_active", False):
+                release = getattr(self.gamepad, "release_steering", None)
+                if release is not None:
+                    release()
+            else:
+                self.gamepad.stop()
 
     def rebuild_distance_ocr(self):
         """Replace the async OCR service after its executor was shut down.

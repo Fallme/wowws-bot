@@ -384,7 +384,19 @@ class UserInterventionMonitor:
 
     def _log_countdown(self, now: float) -> None:
         """Print the remaining quiet seconds once per second while paused."""
-        if self.latched or self.intervention_started_at is None or self.pause_until <= now:
+        if self.latched:
+            if self.intervention_started_at is None:
+                self._last_countdown = None
+                return
+            elapsed = int(max(0.0, now - self.intervention_started_at))
+            if elapsed != getattr(self, "_last_countdown", None):
+                self._last_countdown = elapsed
+                logger.info(
+                    "[USER] 强制暂停中：已暂停 %d 秒；需在控制台或浮窗点击“继续”",
+                    elapsed,
+                )
+            return
+        if self.intervention_started_at is None or self.pause_until <= now:
             self._last_countdown = None
             return
         seconds = int(math.ceil(self.pause_until - now))
