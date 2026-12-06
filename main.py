@@ -1990,6 +1990,7 @@ def wait_for_battle(
                 phase = observe_battle_phase(bot, image, state)
                 if phase != BattlePhase.ACTIVE:
                     phase_now = time.monotonic()
+                    prep_frames += 1
                     phase_strategy = getattr(bot, "strategy", None) or {}
                     fallback_seconds = max(20.0, float(
                         phase_strategy.get(
@@ -1997,7 +1998,6 @@ def wait_for_battle(
                         )
                     ))
                     if phase == BattlePhase.PREPARING:
-                        prep_frames += 1
                         phase_since = getattr(
                             bot, "_battle_phase_preparing_since", None,
                         )
@@ -2006,12 +2006,6 @@ def wait_for_battle(
                             if phase_since is None:
                                 phase_since = phase_now
                             bot._battle_phase_preparing_since = phase_since
-                        if (prep_frames >= 2 and require_new_round
-                                and not opening_attempted):
-                            # Static 20:00 means the battle HUD is up even
-                            # though the countdown has not started; open the
-                            # telegraph now instead of waiting for ACTIVE.
-                            prestart_opening_throttle(bot, image)
                     else:
                         phase_since = getattr(
                             bot, "_battle_phase_unconfirmed_since", None,
@@ -2021,6 +2015,13 @@ def wait_for_battle(
                             if phase_since is None:
                                 phase_since = phase_now
                             bot._battle_phase_unconfirmed_since = phase_since
+                    if (prep_frames >= 2 and require_new_round
+                            and not opening_attempted):
+                        # The battle HUD is up but the clock is still static
+                        # 20:00 or momentarily unreadable. Either way the
+                        # match has not started; open the telegraph now
+                        # instead of waiting for the first tick.
+                        prestart_opening_throttle(bot, image)
                     if phase_now - phase_since >= 12.0:
                         record_battle_start_diagnostic(bot, image, phase, phase_now - phase_since)
                     if (
@@ -3003,8 +3004,11 @@ def prestart_opening_throttle(bot: BattleBot, image) -> bool:
         return False
     if operation_paused(bot) or loading_start_confirmed(bot, image):
         return False
-    ahead = (getattr(bot.gamepad, "reassert_full_speed", None)
-             or getattr(bot.gamepad, "full_speed", None))
+    gamepad = getattr(bot, "gamepad", None)
+    if gamepad is None:
+        return False
+    ahead = (getattr(gamepad, "reassert_full_speed", None)
+             or getattr(gamepad, "full_speed", None))
     if ahead is None:
         return False
     try:

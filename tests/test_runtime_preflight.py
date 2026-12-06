@@ -466,7 +466,8 @@ def test_confirmed_active_phase_starts_engine_before_autopilot_finish():
     assert bot._opening_motion_prestarted
 
 
-def test_static_2000_preparation_phase_starts_engine_early():
+@pytest.mark.parametrize("phase", [main.BattlePhase.PREPARING, main.BattlePhase.UNKNOWN])
+def test_static_2000_preparation_phase_starts_engine_early(phase):
     class OpeningVision:
         def __init__(self):
             self.states = [ScreenState.LOADING] + [ScreenState.BATTLE] * 60
@@ -504,7 +505,7 @@ def test_static_2000_preparation_phase_starts_engine_early():
         patch("main.time.monotonic", side_effect=(i * 0.05 for i in range(200))),
         patch("main.ensure_capture_foreground", return_value=True),
         patch("main.loading_start_confirmed", return_value=False),
-        patch("main.observe_battle_phase", return_value=main.BattlePhase.PREPARING),
+        patch("main.observe_battle_phase", return_value=phase),
     ):
         wait_for_battle(bot, timeout=2, require_new_round=True)
 
