@@ -129,6 +129,27 @@ def test_persistent_confirmed_native_stall_reverses_then_resets_the_waypoint():
     assert bot.native_autopilot_abandoned
 
 
+def test_stalled_ship_on_its_waypoint_hands_off_without_reversing():
+    bot, controls = make_bot()
+    bot.enable_opening_autopilot("test", target_normalized=(.4, .4))
+    bot._native_autopilot_confirmed = True
+    analysis = BattleAnalysis(image=None, width=1000, height=1000,
+                              speed_knots=0, player_position=(400, 400),
+                              minimap_player_normalized=(.4, .4))
+
+    for t in range(120):
+        bot._execute_rules(analysis, float(t))
+        if not bot.opening_autopilot_active:
+            break
+
+    # Reaching the waypoint is an arrival, not a grounding: no reverse, and
+    # the route hands over to closed-loop driving.
+    assert controls.reversals == 0
+    assert not bot.opening_autopilot_active
+    assert bot.autopilot_retry_pending
+    assert bot.native_autopilot_abandoned
+
+
 def test_stall_reverse_keeps_native_route_active_until_it_finishes():
     bot, controls = make_bot()
     bot.enable_opening_autopilot("test")
