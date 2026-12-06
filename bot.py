@@ -32,6 +32,7 @@ from core.torpedo_hud import TorpedoHud, confirm_torpedo_reload, detect_main_gun
 from core.live_navigation_guard import read_helm_fix
 from core.window import get_client_rect, physical_click
 from core.minimap_geometry import confirm_capture_zones, merge_capture_zones
+from core.map_atlas import match_map as match_fixed_map
 from strategy.opening_waypoint import select_cap, stern_has_water
 from strategy.secondary_course import SecondaryCourse, SecondaryLeg
 from core.tracking import MAP_FIX_MAX_GAP, ArrowHeadingFilter, ConsecutivePointFilter, NavigationTargetLock, PoseReacquisition
@@ -528,6 +529,7 @@ class BattleBot:
         self._battle_capture_zones = []
         self._battle_capture_zone_layout: list[dict[str, Any]] = []
         self._static_map_source = ""
+        self._map_atlas_match = None
         self._island_layer_candidates = deque(maxlen=5)
         self._zone_layer_candidates = deque(maxlen=5)
         self._unknown_since = None
@@ -768,6 +770,7 @@ class BattleBot:
             self._battle_capture_zones = []
             self._battle_capture_zone_layout = []
             self._static_map_source = ""
+            self._map_atlas_match = None
             self._island_layer_candidates.clear()
             self._zone_layer_candidates.clear()
             # This is a fresh battle, even when the lifecycle first sees it
@@ -978,6 +981,7 @@ class BattleBot:
         self._battle_capture_zones = []
         self._battle_capture_zone_layout = []
         self._static_map_source = ""
+        self._map_atlas_match = None
         self._island_layer_candidates.clear()
         self._zone_layer_candidates.clear()
 
@@ -1110,6 +1114,7 @@ class BattleBot:
                     tactical_map.shape,
                 )
 
+        self._try_match_map_atlas()
         complete = bool(
             self._battle_map_islands and self._battle_capture_zone_layout
         )
@@ -1384,6 +1389,28 @@ class BattleBot:
 
     def _minimap_pixels_to_km(self, minimap, pixel_distance):
         return self.vision.minimap_pixels_to_km(minimap, pixel_distance) * self.map_span_km / 50.0
+
+    def _try_match_map_atlas(self):
+        """Adopt the fixed coastline layer once enough islands agree."""
+        if self._map_atlas_match is not None:
+            return
+        if len(self._battle_map_islands) < 6:
+            return
+        try:
+            match = match_fixed_map(self._battle_map_islands)
+        except Exception:
+            logger.debug("固定地图匹配失败；继续使用本局 OCR 岸线", exc_info=True)
+            return
+        if match is None:
+            return
+        self._map_atlas_match = match.name
+        self._battle_map_islands = [dict(item) for item in match.islands]
+        self._static_map_source = f"atlas:{match.key}"
+        logger.info(
+            "地图匹配成功: %s（相似度 %.0f%%），采用固定岸线 %s 个；"
+            "占领点仍按本局实时识别",
+            match.name, match.score * 100, len(match.islands),
+        )
 
     def _kinematic_target_normalized(
         self, analysis: BattleAnalysis
@@ -1773,10 +1800,11 @@ class BattleBot:
                 island_outline_finder = getattr(
                     self.vision, "find_minimap_island_outlines", None
                 )
-                if island_outline_finder is not None and (
+                if (island_outline_finder is not None
+                        and self._map_atlas_match is None and (
                     not self._battle_map_islands or self._navigation_blocked_released
                     or (self.tick > 0 and self.tick % 15 == 0)
-                ):
+                )):
                     detected_islands = island_outline_finder(minimap)
                     confirmed_islands = self._confirmed_island_layer(
                         self._island_layer_candidates,
@@ -1794,6 +1822,7 @@ class BattleBot:
                                 "小地图逐像素多帧确认山体: %s 个轮廓；后续低频补全",
                                 len(self._battle_map_islands),
                             )
+                        self._try_match_map_atlas()
                 else:
                     detected_islands = []
                 # Show the current coastline immediately in the control panel;

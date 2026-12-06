@@ -21,7 +21,10 @@ function blocked(x,y){
  return px<0||py<0||px>=1024||py>=1024||mask[(py*1024+px)*4+3]>0;
 }
 function collision(x,y,h){
- return [-85,0,85].some(along=>[-18,0,18].some(side=>blocked(x+along*Math.cos(h)-side*Math.sin(h),y+along*Math.sin(h)+side*Math.cos(h))));
+ const along=[-250,-125,0,125,250],side=[-150,-75,0,75,150];
+ return along.some(a=>side.some(s=>blocked(
+  x+a*Math.cos(h)-s*Math.sin(h),
+  y+a*Math.sin(h)+s*Math.cos(h))));
 }
 function reset(){
  selectShip(false);
@@ -85,8 +88,8 @@ syncTheme();
 if(parent!==window)new MutationObserver(syncTheme).observe(parent.document.documentElement,{attributes:true,attributeFilter:['data-theme']});
 function clearanceScore(x,y,h){
  let score=0;
- for(const d of [400,900,1500,2200,3000]){
-  for(const half of [0,-55,55]){
+ for(const d of [600,1200,2000,3000,4000]){
+  for(const half of [0,-150,150]){
    const px=x+d*Math.cos(h)-half*Math.sin(h);
    const py=y+d*Math.sin(h)+half*Math.cos(h);
    if(!collision(px,py,h))score+=1;
@@ -130,7 +133,7 @@ function navCell(x,y){return [clamp(Math.floor(x/span*NAV),0,NAV-1),clamp(Math.f
 function buildNavGrid(){
  navGrid=new Uint8Array(NAV*NAV);
  for(let y=0;y<NAV;y++)for(let x=0;x<NAV;x++){
-  navGrid[y*NAV+x]=blocked((x+.5)*span/NAV,(y+.5)*span/NAV)?1:0;
+  navGrid[y*NAV+x]=collision((x+.5)*span/NAV,(y+.5)*span/NAV,0)?1:0;
  }
 }
 function nearestFree(cx,cy){
@@ -143,8 +146,8 @@ function nearestFree(cx,cy){
 }
 function segmentClear(a,b){
  const d=Math.hypot(b.x-a.x,b.y-a.y),h=Math.atan2(b.y-a.y,b.x-a.x);
- for(let t=0;t<=d;t+=300){
-  for(const side of [-55,0,55]){
+ for(let t=0;t<=d;t+=250){
+  for(const side of [-150,0,150]){
    const x=a.x+t*Math.cos(h)-side*Math.sin(h);
    const y=a.y+t*Math.sin(h)+side*Math.cos(h);
    if(collision(x,y,h))return false;
@@ -247,7 +250,7 @@ canvas.onpointerdown=e=>{
   const rect=canvas.getBoundingClientRect(),cam=camera();
   const x=cam.left+(e.clientX-rect.left)*cam.view/rect.width;
   const y=cam.top+(e.clientY-rect.top)*cam.view/rect.height;
-  if(blocked(x,y))status='终点必须在可航水域';
+  if(collision(x,y,0))status='终点必须远离山体';
   else{
    goal={x,y};navGoal=null;
    status=auto?'已更新终点':'终点已放置，点“自动前往”开始';
@@ -404,10 +407,10 @@ function trainChunk(){
  if(!training)return;
  if(trainAbort){restoreAfterTraining();return}
  const started=performance.now();
- while(trainIndex<trainTotal&&performance.now()-started<20){
+ while(trainIndex<trainTotal&&performance.now()-started<12){
   runTrainingEpisode();trainIndex++;
  }
- reportTraining();
+ reportTraining();draw();
  if(trainIndex<trainTotal)setTimeout(trainChunk,0);
  else restoreAfterTraining();
 }
