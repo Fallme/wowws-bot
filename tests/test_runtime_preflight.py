@@ -466,6 +466,52 @@ def test_confirmed_active_phase_starts_engine_before_autopilot_finish():
     assert bot._opening_motion_prestarted
 
 
+def test_static_2000_preparation_phase_starts_engine_early():
+    class OpeningVision:
+        def __init__(self):
+            self.states = [ScreenState.LOADING] + [ScreenState.BATTLE] * 60
+            self.index = 0
+
+        def grab(self, _hwnd, *, allow_stale=False):
+            return np.full((90, 160, 3), 80, dtype=np.uint8)
+
+        def classify_screen(self, _image):
+            state = self.states[min(self.index, len(self.states) - 1)]
+            self.index += 1
+            return state
+
+        @staticmethod
+        def read_battle_clock_seconds(_image, _backend):
+            # Static 20:00 is the preparation phase; the match has not started.
+            return 20 * 60
+
+    class OpeningController:
+        def __init__(self):
+            self.reassertions = 0
+
+        def reassert_full_speed(self):
+            self.reassertions += 1
+
+    controller = OpeningController()
+    bot = SimpleNamespace(
+        hwnd=1,
+        vision=OpeningVision(),
+        gamepad=controller,
+        intervention=None,
+    )
+    with (
+        patch("main.time.sleep", return_value=None),
+        patch("main.time.monotonic", side_effect=(i * 0.05 for i in range(200))),
+        patch("main.ensure_capture_foreground", return_value=True),
+        patch("main.loading_start_confirmed", return_value=False),
+        patch("main.observe_battle_phase", return_value=main.BattlePhase.PREPARING),
+    ):
+        wait_for_battle(bot, timeout=2, require_new_round=True)
+
+    assert controller.reassertions == 1
+    assert bot._opening_motion_prestarted
+
+
 def test_loading_like_battle_frame_waits_for_player_pose_before_opening_commands():
     frame = np.full((90, 160, 3), 80, dtype=np.uint8)
 

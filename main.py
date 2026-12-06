@@ -1844,6 +1844,7 @@ def wait_for_battle(
     last_state = None
     result_frames = 0
     battle_frames = 0
+    prep_frames = 0
     loading_seen = bool(loading_already_seen or not require_new_round)
     clock_frames = 0
     unknown_frames = 0
@@ -1996,6 +1997,7 @@ def wait_for_battle(
                         )
                     ))
                     if phase == BattlePhase.PREPARING:
+                        prep_frames += 1
                         phase_since = getattr(
                             bot, "_battle_phase_preparing_since", None,
                         )
@@ -2004,6 +2006,12 @@ def wait_for_battle(
                             if phase_since is None:
                                 phase_since = phase_now
                             bot._battle_phase_preparing_since = phase_since
+                        if (prep_frames >= 2 and require_new_round
+                                and not opening_attempted):
+                            # Static 20:00 means the battle HUD is up even
+                            # though the countdown has not started; open the
+                            # telegraph now instead of waiting for ACTIVE.
+                            prestart_opening_throttle(bot, image)
                     else:
                         phase_since = getattr(
                             bot, "_battle_phase_unconfirmed_since", None,
@@ -2978,6 +2986,35 @@ def tactical_map_local_point(
         int(round(left + target_x * map_size)),
         int(round(top + target_y * map_size)),
     )
+
+
+def prestart_opening_throttle(bot: BattleBot, image) -> bool:
+    """Press FULL during the static 20:00 preparation phase.
+
+    The preparation HUD is already the real battle UI; waiting for the clock
+    to tick wastes the first seconds of the match. The loading/start page is
+    still excluded because W must not be sent there.
+    """
+    if getattr(bot, "opening_autopilot_active", False):
+        return True
+    if getattr(bot, "_opening_motion_prestarted", False):
+        return True
+    if getattr(bot, "_opening_autopilot_retry_pending", False):
+        return False
+    if operation_paused(bot) or loading_start_confirmed(bot, image):
+        return False
+    ahead = (getattr(bot.gamepad, "reassert_full_speed", None)
+             or getattr(bot.gamepad, "full_speed", None))
+    if ahead is None:
+        return False
+    try:
+        ahead()
+    except RuntimeError:
+        logger.info("前台或暂停互锁阻止准备阶段加速，本帧不操作")
+        return False
+    setattr(bot, "_opening_motion_prestarted", True)
+    logger.info("准备阶段（20:00 计时未递减）HUD 已确认，提前下发 FULL")
+    return True
 
 
 def acknowledge_automation_input(bot: BattleBot) -> None:
