@@ -25,12 +25,14 @@ async function stats(env) {
   const now = Date.now();
   let cursor;
   let total = 0;
+  let gitEvents = 0;
   let active7 = 0;
   let active30 = 0;
   do {
     const page = await env.TELEMETRY.list({ prefix: "id:", cursor });
     for (const key of page.keys) {
       total += 1;
+      gitEvents += Number(key.metadata?.git_events || 0);
       const lastSeen = Number(key.metadata?.last_seen || 0);
       if (lastSeen && now - lastSeen <= 7 * DAY) active7 += 1;
       if (lastSeen && now - lastSeen <= 30 * DAY) active30 += 1;
@@ -38,6 +40,7 @@ async function stats(env) {
     cursor = page.list_complete ? undefined : page.cursor;
   } while (cursor);
   const result = {
+    git_events: gitEvents,
     active_7d: active7,
     active_30d: active30,
     total,
@@ -83,12 +86,13 @@ export default {
       const record = {
         first_seen: Number(previous?.first_seen) || now,
         last_seen: now,
+        git_events: Math.max(previous?.git_events || 0, Number.isSafeInteger(body.git_events) ? body.git_events : 0),
         version: String(body?.version || "").slice(0, 40),
         platform: String(body?.platform || "").slice(0, 40),
       };
       await env.TELEMETRY.put(`id:${id}`, JSON.stringify(record), {
         expirationTtl: 400 * 24 * 60 * 60,
-        metadata: { last_seen: now, version: record.version },
+        metadata: { last_seen: now, version: record.version, git_events: record.git_events },
       });
       return json({ ok: true });
     }

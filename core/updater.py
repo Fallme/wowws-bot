@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -230,22 +231,23 @@ def _telemetry_stats() -> dict[str, Any]:
         logger.debug("活跃统计读取失败: %s", error)
         return {}
     result = {}
-    for key in ("active_7d", "active_30d", "total"):
+    for key in ("active_7d", "active_30d", "total", "git_events"):
         try:
-            result[key] = int(payload.get(key) or 0)
+            if payload.get(key) is not None:
+                result[key] = int(payload[key])
         except (TypeError, ValueError):
             pass
     return result
 
 
-def _send_heartbeat(version: str) -> bool | None:
+def _send_heartbeat(version: str, count: int | None = None) -> bool | None:
     url = os.environ.get("WOWS_HEARTBEAT_URL", "").strip()
     if not url:
         return None
     interval = float(os.environ.get("WOWS_HEARTBEAT_HOURS", "12"))
     stamp = _read_json(HEARTBEAT_STAMP_PATH)
     now = time.time()
-    if now - float(stamp.get("sent_at") or 0) < max(3600.0, interval * 3600):
+    if count == stamp.get("git_events") and now - float(stamp.get("sent_at") or 0) < max(3600.0, interval * 3600):
         return bool(stamp.get("sent_at"))
     payload = json.dumps(
         {
@@ -253,6 +255,7 @@ def _send_heartbeat(version: str) -> bool | None:
             "version": version,
             "platform": sys.platform,
             "event": "update_check",
+            "git_events": count,
             "sent_at": int(now),
         },
         ensure_ascii=False,
@@ -268,7 +271,7 @@ def _send_heartbeat(version: str) -> bool | None:
     except (OSError, urllib.error.URLError) as error:
         logger.debug("匿名活跃心跳发送失败: %s", error)
         return False
-    _write_json(HEARTBEAT_STAMP_PATH, {"sent_at": now, "version": version})
+    _write_json(HEARTBEAT_STAMP_PATH, {"sent_at": now, "version": version, "git_events": count})
     return True
 
 
@@ -285,7 +288,12 @@ def _collect(force: bool) -> dict[str, Any]:
     commit = _latest_commit()
     github = _github_traffic()
     stats = _telemetry_stats()
-    heartbeat = _send_heartbeat(current)
+    from core.git_activity import git_activity
+    try:
+        stats["local_git_events"] = git_activity(BASE_DIR, DATA_DIR, extra_event="release:"+latest if update_available else None)
+    except (OSError, sqlite3.Error):
+        logger.debug("本机 Git 计数暂不可用", exc_info=True)
+    heartbeat = _send_heartbeat(current, stats.get("local_git_events"))
     payload = {
         "current_version": current,
         "latest_version": latest or "unknown",

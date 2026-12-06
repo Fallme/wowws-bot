@@ -184,7 +184,7 @@ def test_unsafe_selected_hud_does_not_fire(policy, status):
 @pytest.mark.parametrize("distance", [2.8, 5.0])
 def test_changed_fresh_distance_cancels_old_target(policy, distance):
     changed = SimpleNamespace(accepted=True, value_km=distance, confidence=.95)
-    policy.bot.distance_reader.read.side_effect = [policy.observation, policy.observation, changed]
+    policy.bot.distance_reader.read.side_effect = [policy.observation, policy.observation, changed, changed]
     run(policy)
     policy.bot.gamepad.torpedo.assert_called_once()
     policy.bot.gamepad.fire_torpedo.assert_not_called()
@@ -474,3 +474,9 @@ def test_side_target_is_centered_without_firing_until_two_green_aligned_frames(p
     assert policy.calls == [("torpedo", ()), ("aim_relative", (-40, 0)),
                             ("fire_torpedo", ()), ("main_gun", ())]
     assert policy.inspect.call_count == 4
+
+def test_single_bad_distance_frame_recovers_before_click(policy):
+    jump = SimpleNamespace(accepted=True, value_km=4.0, confidence=.95)
+    policy.bot.distance_reader.read.side_effect = [policy.observation, policy.observation, jump] + [policy.observation]*5
+    run(policy)
+    policy.bot.gamepad.fire_torpedo.assert_called_once()

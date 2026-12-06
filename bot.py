@@ -4536,6 +4536,7 @@ class BattleBot:
             previous_aligned = None
             selection_observations = 0
             selection_confirmed = False
+            distance_retry_used = False
             locked = False
             previous_error = None
             worsening = 0
@@ -4564,6 +4565,14 @@ class BattleBot:
                 observed = self._torpedo_target(frame, target, analysis, minimum, maximum)
                 if observed is None:
                     cancel_reason = getattr(self, "_torpedo_target_reject_reason", None) or cancel_reason
+                    if cancel_reason == "target_distance_changed" and not distance_retry_used:
+                        # One new HUD frame may recover a transient OCR jump.
+                        # Keep the last accepted distance and invalidate earlier alignment.
+                        distance_retry_used = True
+                        previous_aligned = previous_error = None
+                        worsening = 0
+                        record(frame, "observation", rejected=cancel_reason, retry=True)
+                        continue
                     return
                 target, distance = observed
                 status = inspect_torpedo_hud(frame, before, target, backend)

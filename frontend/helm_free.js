@@ -41,7 +41,7 @@ function reset(){
  ship={...spawn,h:0,v:0,r:0,w:0};trail=[spawn];gear=1;locked=0;trailTime=0;status='';simClock=0;
 spawnPoint={x:spawn.x,y:spawn.y};navGrid=null;navPath=null;navGoal=null;
 goal=null;placing=false;auto=false;resetAutoMemory();el('autoDrive').setAttribute('aria-pressed','false');
- el('info').textContent=map.islands.length+' 片识别岛岸 · '+(map.score<0?'轮廓待核验':map.score<.5?'轮廓可信度较低':'已作图像对照');
+ el('info').textContent=map.name+' · 客户端固定岸线 '+map.build;
  pause();draw()
 }
 function pause(){playing=false;keys.clear();el('play').textContent='开始 / 继续'}
@@ -252,7 +252,8 @@ function advance(dt){
  const target=orders[gear]*params.speed*.514444*(1-.24*Math.abs(ship.r));
  const gain=target===0?1:params.hp/165000;
  ship.v+=(target-ship.v)*(1-Math.exp(-Math.LN10*gain*dt/params.t90));
- ship.w+=(ship.r*ship.v/params.radius-ship.w)*(1-Math.exp(-dt/4));
+ const yawResponseSeconds=u===0 && ship.r===0 ? 1 : 4;
+ ship.w+=(ship.r*ship.v/params.radius-ship.w)*(1-Math.exp(-dt/yawResponseSeconds));
  const h=ship.h+ship.w*dt,x=ship.x+ship.v*Math.cos(h)*dt,y=ship.y+ship.v*Math.sin(h)*dt;
  if(collision(x,y,h)){ship.v=ship.w=0;gear=1;status='触岸，请换向退出';pause();return}
  Object.assign(ship,{x,y,h});if(Math.abs(ship.v)>1)status='';

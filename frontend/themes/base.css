@@ -244,14 +244,15 @@
 
 .update-rows {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 7px;
   margin: 0;
 }
 
 .update-rows > div {
-  display: flex;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
   align-items: baseline;
-  justify-content: space-between;
   gap: 12px;
 }
 
@@ -264,12 +265,11 @@
 .update-rows dd {
   min-width: 0;
   margin: 0;
-  overflow: hidden;
+  overflow-wrap: anywhere;
   color: var(--ink, var(--text, #e8efee));
   font-size: 11px;
   text-align: right;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .update-note {
