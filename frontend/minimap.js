@@ -36,9 +36,15 @@ function renderMinimapTelemetry(data){
     islandLayer._geometry=signature;
   }
   const trail=Array.isArray(data.minimap_trail)?data.minimap_trail:[],trailSvg=$("#mapTrail"),trailLine=$("#mapTrailLine");
-  const trailPoints=trail.map(normalizedPoint).filter(Boolean).map(point=>`${(point[0]*100).toFixed(2)},${(point[1]*100).toFixed(2)}`);
-  if(trailPoints.length>1){trailLine.setAttribute("points",trailPoints.join(" "));trailSvg.hidden=false;}
-  else{trailLine.setAttribute("points","");trailSvg.hidden=true;}
+  let penDown=false;
+  const path=trail.map(value=>{
+    const p=normalizedPoint(value);
+    if(!p){penDown=false;return "";}
+    const command=penDown?"L":"M";penDown=true;
+    return `${command}${(p[0]*100).toFixed(2)},${(p[1]*100).toFixed(2)}`;
+  }).join(" ");
+  trailLine.setAttribute("d",path);
+  trailSvg.hidden=!path.includes("L");
   const contacts=Array.isArray(data.minimap_contacts)?data.minimap_contacts:[],contactLayer=$("#mapContacts");contactLayer.replaceChildren(...contacts.map(item=>{const point=normalizedPoint(item.position);return point?radarNode("radar-contact",item.kind==="enemy"?"◆":"•",point):null;}).filter(Boolean));
   const inside=data.inside_capture_point&&data.capture_zone_label?` · 已进入${data.capture_zone_label}点`:"";$("#routePhase").title=`小地图敌舰 ${Number(data.minimap_enemy_count||0)} 艘${inside}`;
 }

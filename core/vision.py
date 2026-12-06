@@ -1369,8 +1369,18 @@ class Vision:
         zone_mask = np.zeros((height, width), dtype=bool)
         yy, xx = np.indices((height, width))
         for zone in self.find_capture_zones(minimap, player=player):
-            # Only remove ring strokes and labels, never land inside a cap.
             radial = np.hypot(xx - zone.center[0], yy - zone.center[1])
+            # Neutral caps brighten/desaturate water across the entire disk.
+            # Suppress only its dominant, near-uniform sea colour, not the
+            # disk itself: real terrain can extend through a cap.
+            inner = radial <= zone.radius + max(2., scale * .004)
+            # Use the pixel colour, not the ownership classifier: a nearby
+            # friendly ship can bias that independent classifier.
+            tint = inner & (hue_delta <= 14) & (saturation >= 38) & (
+                value <= max(100., ocean_value + 38.))
+            if np.count_nonzero(tint) >= .28 * np.count_nonzero(inner):
+                colored_terrain[tint] = 0
+                neutral_terrain[tint] = 0
             zone_mask |= abs(radial - zone.radius) <= max(3.0, scale * 0.006)
             zone_mask |= radial <= max(4.0, scale * 0.012)
         colored_terrain[zone_mask] = 0
@@ -3378,6 +3388,15 @@ class Vision:
             # Two different timers in one crop cannot authorize a match start.
             return max(candidates, default=None) if len({item[1] for item in candidates}) <= 1 else None
 
+        # The actual match timer is on the first HUD line, just under any
+        # performance overlay. Prefer that line over reward ribbons and other
+        # digits, but keep the full search for shifted/custom-scale layouts.
+        clock_crop = candidates[0]
+        if isinstance(backend, RapidOcrBackend) and clock_crop.size:
+            band = clock_crop[:max(1, round(clock_crop.shape[0] * .35))]
+            parsed = parse(band)
+            if parsed is not None and parsed[0] >= .90 and parsed[1] <= 1200:
+                return parsed[1]
         for candidate_image in candidates:
             if candidate_image.size == 0:
                 continue

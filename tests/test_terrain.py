@@ -11,8 +11,26 @@ from core.terrain import (
     rasterize,
     repair_overlay_gaps,
 )
-from core.vision import PlayerPose, Vision
+from core.vision import CaptureZone, PlayerPose, Vision
 from strategy.island_route import IslandRoutePlanner
+
+
+def test_capture_water_tint_is_not_land_and_real_island_is_kept(monkeypatch):
+    hsv = np.full((400, 400, 3), (104, 145, 40), dtype=np.uint8)
+    for x in (100, 280):
+        cv2.circle(hsv, (x, 180), 33, (104, 64, 74), -1)
+        cv2.circle(hsv, (x, 180), 33, (104, 20, 175), 2)
+    cv2.ellipse(hsv, (291, 183), (12, 9), 25, 0, 360, (24, 155, 134), -1)
+    minimap = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    vision = Vision.__new__(Vision)
+    monkeypatch.setattr(vision, "find_player_pose_on_minimap", lambda _: None)
+    monkeypatch.setattr(vision, "find_capture_zones", lambda *_a, **_kw: [
+        CaptureZone((100, 180), 33, "A", "friendly"),
+        CaptureZone((280, 180), 33, "B", "neutral"),
+    ])
+    mask = rasterize(vision.find_minimap_island_outlines(minimap), size=400)
+    assert not mask[156:204, 76:124].any()
+    assert mask[183, 291] and not mask[171, 267]
 
 
 def rectangle(x1, y1, x2, y2):

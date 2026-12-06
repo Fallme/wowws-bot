@@ -12,6 +12,7 @@ test("separate fixed terrain, provisional circles and the confirmed navigation o
   try {
     const zones=["A","B","C"].map((label,i)=>({label,position:[.2+.3*i,.5],radius:.07,confirmed:i!==1}));
     const data={capture_zones:zones,capture_zone_center:[.5,.5],
+      minimap_trail:[[.2,.3],[.22,.31],null,[.8,.8],[.82,.8]],
       minimap_islands:[{points:[[.1,.1],[.13,.2],[.17,.12]]}]};
     renderMinimapTelemetry(data);
     const land=nodes.get("#mapIslands"),markers=nodes.get("#mapZones");
@@ -20,6 +21,7 @@ test("separate fixed terrain, provisional circles and the confirmed navigation o
     assert.deepEqual(markers.children.map(n=>n.textContent),["A","B","C"]);
     assert.match(markers.children[1].className,/provisional/);
     assert.equal(nodes.get("#mapObjective").hidden,true);
+    assert.match(nodes.get("#mapTrailLine").attrs.d,/M20\.00,30\.00 L22\.00,31\.00 +M80\.00,80\.00 L82\.00,80\.00/);
     zones[1].confirmed=true;
     renderMinimapTelemetry(data);
     assert.equal(land.writes,1);

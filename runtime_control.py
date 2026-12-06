@@ -153,7 +153,7 @@ class RuntimeStatus:
     minimap_contacts: list[dict[str, Any]] = field(default_factory=list)
     capture_zones: list[dict[str, Any]] = field(default_factory=list)
     minimap_islands: list[dict[str, Any]] = field(default_factory=list)
-    minimap_trail: list[list[float]] = field(default_factory=list)
+    minimap_trail: list[list[float] | None] = field(default_factory=list)
     minimap_snapshot: str = ""
     navigation_source: str = "unknown"
     autopilot_enabled: bool = False
