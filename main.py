@@ -450,6 +450,13 @@ def finalize_round_diagnostics(bot, round_number: int, *, outcome="unknown"):
     setattr(bot, "_tactical_map_attempts_used", 0)
     setattr(bot, "_tactical_map_prefer_message_click", False)
     setattr(bot, "_opening_autopilot_pending_target", None)
+    # A closed round's native route must not own the next match. Its stale
+    # "active" flag made configure_opening_autopilot refuse to click at all.
+    setattr(bot, "opening_autopilot_active", False)
+    setattr(bot, "_native_autopilot_confirmed", False)
+    setattr(bot, "_native_slow", False)
+    setattr(bot, "native_autopilot_abandoned", False)
+    setattr(bot, "generic_center_route_active", False)
     reset_acquisition = getattr(bot, "_reset_torpedo_acquisition", None)
     if callable(reset_acquisition):
         reset_acquisition()

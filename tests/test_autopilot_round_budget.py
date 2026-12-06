@@ -68,6 +68,10 @@ def test_confirmed_closure_resets_the_tactical_map_budget(setup):
     bot._tactical_map_attempts_used = 3
     bot._tactical_map_prefer_message_click = True
     bot._opening_autopilot_pending_target = (0.6, 0.4)
+    bot.opening_autopilot_active = True
+    bot._native_autopilot_confirmed = True
+    bot._native_slow = True
+    bot.native_autopilot_abandoned = True
 
     main.finalize_round_diagnostics(bot, 1, outcome="victory")
 
@@ -75,6 +79,10 @@ def test_confirmed_closure_resets_the_tactical_map_budget(setup):
     assert bot._tactical_map_attempts_used == 0
     assert not bot._tactical_map_prefer_message_click
     assert bot._opening_autopilot_pending_target is None
+    assert not bot.opening_autopilot_active
+    assert not bot._native_autopilot_confirmed
+    assert not bot._native_slow
+    assert not bot.native_autopilot_abandoned
 
 
 def test_fresh_control_handoff_preserves_budget_consumed_during_loading(setup):
