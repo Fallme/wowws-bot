@@ -62,6 +62,21 @@ def test_confirmed_closure_gives_next_match_three_fresh_attempts(
     assert bot._tactical_map_attempts_used == 3
 
 
+def test_confirmed_closure_resets_the_tactical_map_budget(setup):
+    bot, _ = setup.bot, setup.state
+    bot._tactical_map_attempted_this_battle = True
+    bot._tactical_map_attempts_used = 3
+    bot._tactical_map_prefer_message_click = True
+    bot._opening_autopilot_pending_target = (0.6, 0.4)
+
+    main.finalize_round_diagnostics(bot, 1, outcome="victory")
+
+    assert not bot._tactical_map_attempted_this_battle
+    assert bot._tactical_map_attempts_used == 0
+    assert not bot._tactical_map_prefer_message_click
+    assert bot._opening_autopilot_pending_target is None
+
+
 def test_fresh_control_handoff_preserves_budget_consumed_during_loading(setup):
     bot, state = setup.bot, setup.state
     exhaust_opening_budget(setup)

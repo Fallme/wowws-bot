@@ -442,6 +442,14 @@ def finalize_round_diagnostics(bot, round_number: int, *, outcome="unknown"):
     setattr(bot, "_opening_autopilot_attempted", False)
     setattr(bot, "_opening_autopilot_preconfigured", False)
     setattr(bot, "_opening_motion_prestarted", False)
+    # A settlement-confirmed closure also ends this match's M-map budget.
+    # Without this, a direct new battle that never showed the port inherited
+    # the previous match's "already attempted" flag and silently skipped the
+    # opening waypoint.
+    setattr(bot, "_tactical_map_attempted_this_battle", False)
+    setattr(bot, "_tactical_map_attempts_used", 0)
+    setattr(bot, "_tactical_map_prefer_message_click", False)
+    setattr(bot, "_opening_autopilot_pending_target", None)
     reset_acquisition = getattr(bot, "_reset_torpedo_acquisition", None)
     if callable(reset_acquisition):
         reset_acquisition()
