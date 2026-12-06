@@ -143,10 +143,12 @@ def test_missing_navigation_text_and_low_speed_recover_without_player_pose():
     bot, backend = native_bot()
     frame = analysis(autopilot_hud_visible=False, speed_knots=0,
         player_position=None, minimap_player_normalized=None)
-    for now in (30., 34., 38.):
+    # The loss timeout is 30 s: three fresh samples inside that window must
+    # keep the route; only a full quiet period hands over.
+    for now in (30., 40., 50.):
         bot._execute_rules(frame, now)
         assert bot.opening_autopilot_active
-    bot._execute_rules(frame, 42.)
+    bot._execute_rules(frame, 60.)
     assert not bot.opening_autopilot_active
     assert bot.native_autopilot_abandoned
     assert bot.autopilot_retry_pending

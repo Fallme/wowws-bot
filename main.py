@@ -2618,11 +2618,12 @@ def run_battle(
                     if should_stop is None
                     else configure_opening_autopilot(bot, should_stop=should_stop)
                 )
-            elif elapsed is not None:
-                logger.info("接续时自动驾驶未开启且已开战 %.0f 秒，改用闭环驾驶", elapsed)
-                enable_center = getattr(bot, "enable_generic_center_route", None)
-                if enable_center is not None:
-                    enable_center("接续较晚，自动驾驶未开启，交闭环驾驶")
+            else:
+                logger.info(
+                    "接续时自动驾驶未开启（对局时间=%s），直接交闭环驾驶",
+                    "未知" if elapsed is None else f"{elapsed:.0f} 秒")
+                # Keep the natural A/D fallback path: it reasserts FULL first
+                # and then hands over, so do not switch ownership here.
         if (
             not autopilot_set
             and not resume_existing
@@ -3687,16 +3688,21 @@ def configure_opening_autopilot(
             if not confirmed:
                 prefer_message_click = True
                 setattr(bot, "_tactical_map_prefer_message_click", True)
-                for confirmation_attempt in range(4):
+                green_hint = getattr(bot.vision, "is_autopilot_enabled", None)
+                for confirmation_attempt in range(10):
                     if should_stop is not None and should_stop():
                         return False
                     if operation_paused(bot):
                         return defer_setup()
-                    if autopilot_reader(confirmation_frame, backend):
+                    if (autopilot_reader(confirmation_frame, backend)
+                            or (callable(green_hint) and green_hint(confirmation_frame))):
                         confirmed = True
                         break
-                    if confirmation_attempt < 3:
-                        time.sleep(0.25)
+                    if confirmation_attempt < 9:
+                        # The green HUD text can render a couple of seconds
+                        # after the click; a short window produced 5 pointless
+                        # map re-opens per match.
+                        time.sleep(0.35)
                         confirmation_frame = bot.vision.grab(
                             bot.hwnd,
                             allow_stale=True,

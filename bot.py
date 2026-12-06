@@ -3155,7 +3155,7 @@ class BattleBot:
             if self.native_route_watchdog.lost_indicator(
                 now, analysis.autopilot_hud_visible, analysis.speed_knots,
                 grace=route_age < float(self.strategy.get("autopilot_start_grace_seconds", 30.0)),
-                timeout=float(self.strategy.get("autopilot_lost_hud_seconds", 12.0)),
+                timeout=float(self.strategy.get("autopilot_lost_hud_seconds", 30.0)),
             ):
                 self.request_autopilot_retry(
                     "自动驾驶文字持续消失且舰船持续低速，小地图驾驶接管"
@@ -3436,7 +3436,14 @@ class BattleBot:
         if self.intervention.poll(self.gamepad, time.monotonic()):
             self.mark_manual_pause()
             return
-        self.gamepad.set_movement(command.throttle, command.rudder)
+        throttle = command.throttle
+        # A/D fallback must never sit at STOP for a plain steer command; the
+        # user rule is a 1/2 floor while under automation (real stops use the
+        # explicit shore/recovery paths).
+        if throttle > 0 and throttle < .5:
+            throttle = .5
+            command = replace(command, throttle=throttle)
+        self.gamepad.set_movement(throttle, command.rudder)
         if analysis.frame_observed_at is not None:
             latency_ms = max(0.0, (time.monotonic() - analysis.frame_observed_at) * 1000.0)
             self._command_latency_samples.append(latency_ms)
