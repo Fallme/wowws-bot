@@ -647,6 +647,15 @@ class BattleBot:
             self._round_log_handler = None
 
     def reset(self, *, preserve_movement=False, preserve_static_map=False):
+        # ``opening_autopilot_active`` is cleared below, so remember whether a
+        # native route owned the telegraph before any state is reset.
+        route_was_active = bool(getattr(self, "opening_autopilot_active", False))
+        route_was_confirmed = bool(getattr(self, "_native_autopilot_confirmed", False))
+        route_was_slow = bool(getattr(self, "_native_slow", False))
+        # A stale flag from the previous battle must still be cleared. Only a
+        # same-battle reset (which keeps the frozen static map) carries the
+        # native route across the boundary.
+        keep_route = route_was_active and preserve_static_map
         self._grounding_watchdog = NativeRouteWatchdog()
         now = time.monotonic()
         self._reset_torpedo_acquisition(preserve_budget=preserve_static_map)
@@ -781,6 +790,13 @@ class BattleBot:
             self._battle_capture_zones = []
         self.opening_autopilot_active = False
         self._native_autopilot_confirmed = False
+        self._native_slow = False
+        if keep_route:
+            # A mid-route reset must not demote the game's autopilot into the
+            # closed-loop path; that would send A/D and cancel the route.
+            self.opening_autopilot_active = True
+            self._native_autopilot_confirmed = route_was_confirmed
+            self._native_slow = route_was_slow
         self.opening_autopilot_target = ""
         self.opening_autopilot_target_normalized = None
         self._tactical_map_left_open = False
@@ -842,7 +858,7 @@ class BattleBot:
         if not preserve_movement:
             # Never drop an active native route to STOP: during the opener the
             # telegraph must stay at FULL (the user rule: at least 1/2).
-            if getattr(self, "opening_autopilot_active", False):
+            if keep_route:
                 release = getattr(self.gamepad, "release_steering", None)
                 if release is not None:
                     release()
