@@ -242,7 +242,7 @@ el('bearingForm').onsubmit=e=>{
 canvas.onpointerdown=e=>{
  if(e.button!==0||!e.isPrimary)return;
  const marker=el('vessel').getBoundingClientRect();
- const hit=Math.hypot(e.clientX-marker.left-marker.width/2,e.clientY-marker.top-marker.height/2)<=Math.max(16,marker.width/2,marker.height/2);
+ const hit=Math.hypot(e.clientX-marker.left-marker.width/2,e.clientY-marker.top-marker.height/2)<=Math.max(36,marker.width,marker.height);
  if(!hit){
   const rect=canvas.getBoundingClientRect(),cam=camera();
   const x=cam.left+(e.clientX-rect.left)*cam.view/rect.width;
@@ -255,15 +255,25 @@ canvas.onpointerdown=e=>{
   draw();return;
  }
  selectShip(true);
- canvas.focus();
+ drag={id:e.pointerId,x:e.clientX,y:e.clientY,originX:ship.x,originY:ship.y,camera:camera()};
+ canvas.setPointerCapture(e.pointerId);canvas.focus();
  draw();
 };
+function dragAllowed(x,y,h){
+ if(collision(x,y,h))return false;
+ for(const d of [60,120]){
+  for(const angle of [0,Math.PI/2,Math.PI,Math.PI*1.5]){
+   if(blocked(x+d*Math.cos(angle),y+d*Math.sin(angle)))return false;
+  }
+ }
+ return true;
+}
 canvas.onpointermove=e=>{
  if(!drag||drag.id!==e.pointerId)return;
  const rect=canvas.getBoundingClientRect();
  const x=drag.originX+(e.clientX-drag.x)*drag.camera.view/rect.width;
  const y=drag.originY+(e.clientY-drag.y)*drag.camera.view/rect.height;
- if(collision(x,y,ship.h)){status='请选择可航水域'}
+ if(!dragAllowed(x,y,ship.h)){status='船不能放到山上'}
  else if(x!==ship.x||y!==ship.y){ship.x=x;ship.y=y;trail=[{x,y}];trailTime=0;status=''}
  draw();
 };
@@ -293,13 +303,16 @@ function draw(){
  vessel.style.transform='translate(-50%,-50%) rotate('+(ship.h*180/Math.PI+90)+'deg)';
  Array.from(el('gears').children).forEach((button,i)=>button.setAttribute('aria-pressed',String(i===gear)));
  for(const button of document.querySelectorAll('[data-hold]'))button.setAttribute('aria-pressed',String(keys.has(button.dataset.hold)));
- el('order').textContent=locked===0?'固定舵回中':(locked<0?'固定左舵 ':'固定右舵 ')+Math.abs(locked)*100+'%';
- const percent=Math.round(ship.r*100),pos=50+percent/2;
- const meter=el('rudder');meter.setAttribute('aria-valuenow',percent);
- meter.firstElementChild.style.left=Math.min(50,pos)+'%';
- meter.firstElementChild.style.width=Math.abs(percent/2)+'%';
- meter.lastElementChild.style.left=pos+'%';
- el('reading').textContent=percent?(percent<0?'左 ':'右 ')+Math.abs(percent)+'%':'中舵';
+ const targetMark=el('rudderTarget');
+ targetMark.style.left=(50+clamp(locked,-1,1)*50)+'%';
+ targetMark.hidden=!locked;
+ const percent=ship.r*100,pos=50+percent/2;
+ const meter=el('rudder');meter.setAttribute('aria-valuenow',Math.round(percent));
+ const fill=meter.querySelector('i'),actual=meter.querySelector('b');
+ fill.style.left=Math.min(50,pos)+'%';
+ fill.style.width=Math.abs(percent/2)+'%';
+ actual.style.left=pos+'%';
+ el('reading').textContent=Math.abs(percent)<.005?'中舵':(percent<0?'左 ':'右 ')+Math.abs(percent).toFixed(2)+'%';
  el('telemetry').textContent=[(ship.v/.514444).toFixed(1)+' kn','航向 '+Math.round(((ship.h*180/Math.PI+90)%360+360)%360)+'°',status].filter(Boolean).join(' · ');
  el('simTime').textContent=Math.floor(simClock/60)+':'+String(Math.floor(simClock%60)).padStart(2,'0');
 }
@@ -370,6 +383,8 @@ function runTrainingEpisode(){
 }
 function reportTraining(){
  const s=trainStats||newTrainStats(),done=Math.max(1,trainIndex);
+ const progress=el('trainProgress');
+ progress.max=trainTotal;progress.value=trainIndex;
  el('trainStatus').textContent=
   `${trainIndex}/${trainTotal} 轮 · 成功 ${s.success} (${(s.success/done*100).toFixed(1)}%)`
   +` · 触岸 ${s.collision} · 卡住 ${s.stuck} · 超时 ${s.timeout} · 无路 ${s.nopath}`
@@ -407,7 +422,7 @@ function startTraining(){
 }
 el('trainStart').onclick=startTraining;
 el('trainStop').onclick=()=>{trainAbort=true};
-el('trainClear').onclick=()=>{if(!training){trainStats=null;el('trainStatus').textContent='未开始'}};
+el('trainClear').onclick=()=>{if(!training){trainStats=null;el('trainStatus').textContent='未开始';el('trainProgress').value=0}};
 for(const button of document.querySelectorAll('[data-rounds]'))button.onclick=()=>{el('trainRounds').value=button.dataset.rounds};
 function fitControls(){
  const panel=document.querySelector('aside'),box=el('controls'),css=getComputedStyle(panel);
