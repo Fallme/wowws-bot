@@ -3134,7 +3134,10 @@ def verify_opening_engine(bot, image, should_stop=None):
             logger.info("开局车钟回读为 %s，补发一次 FULL，确认后才开地图", order)
         if attempt < 3:
             time.sleep(.25)
-            image = bot.vision.grab(bot.hwnd)
+            try:
+                image = bot.vision.grab(bot.hwnd, allow_stale=True)
+            except (CaptureFault, RuntimeError):
+                return None
     logger.warning("开局未能确认 FULL；不点击原生航点")
     return None
 
@@ -3440,16 +3443,20 @@ def configure_opening_autopilot(
                 mini = bot.vision.find_minimap(latest_map)
                 pose = bot.vision.find_player_pose_on_minimap(mini) if mini is not None else None
                 if pose is None:
-                    logger.info("M 图当前船位不可见，取消本次航段点击")
-                    if not normalize_tactical_map_overlay(bot):
-                        return defer_setup()
-                    continue
-                current = (pose.position[0]/mini.shape[1], pose.position[1]/mini.shape[0])
-                if math.dist(current, player_normalized) > .12:
-                    logger.info("M 图与战斗 HUD 船位不一致，不使用旧起点")
-                    if not normalize_tactical_map_overlay(bot):
-                        return defer_setup()
-                    continue
+                    # The M arrow can be hidden by a label or the cursor; the
+                    # battle HUD pose shares the same normalized space.
+                    logger.info("M 图船位暂不可见，改用战斗 HUD 船位继续落点")
+                    current = player_normalized
+                else:
+                    measured = (pose.position[0]/mini.shape[1],
+                                pose.position[1]/mini.shape[0])
+                    if math.dist(measured, player_normalized) <= .12:
+                        current = measured
+                    else:
+                        logger.warning(
+                            "M 图船位与 HUD 偏差 %.2f，改用 HUD 船位继续落点",
+                            math.dist(measured, player_normalized))
+                        current = player_normalized
             cap = select_cap(zones, current, player_normalized)
             # The opening leg heads just past the map centre on the enemy
             # side. The side comes from the fleet's own markers (opposite the
