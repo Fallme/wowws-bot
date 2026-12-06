@@ -41,7 +41,13 @@ goal=null;placing=false;auto=false;el('placeGoal').setAttribute('aria-pressed','
  pause();draw()
 }
 function pause(){playing=false;keys.clear();el('play').textContent='开始 / 继续'}
-function toggle(){if(playing)pause();else{selectShip(false);playing=true;last=performance.now();el('play').textContent='暂停';canvas.focus()}}
+function toggle(){
+ if(playing){pause();return}
+ selectShip(false);
+ auto=!!goal;
+ el('autoDrive').setAttribute('aria-pressed',String(auto));
+ playing=true;last=performance.now();el('play').textContent='暂停';canvas.focus()
+}
 function ensurePlaying(){if(!playing)toggle();else canvas.focus()}
 function lockRudder(direction){
  keys.clear();locked=direction?clamp(locked+direction*.5,-1,1):0;
@@ -163,8 +169,7 @@ canvas.onpointerdown=e=>{
   draw();return;
  }
  selectShip(true);
- drag={id:e.pointerId,x:e.clientX,y:e.clientY,originX:ship.x,originY:ship.y,camera:camera()};
- canvas.setPointerCapture(e.pointerId);canvas.focus();
+ canvas.focus();
  draw();
 };
 canvas.onpointermove=e=>{
