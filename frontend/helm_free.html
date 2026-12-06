@@ -7,6 +7,7 @@
 <section id="drivePane">
 <div class="run"><output id="telemetry" aria-label="船况"></output><button id="play">开始</button><button id="reset">复位</button></div>
 <div class="strip"><button id="placeGoal" aria-pressed="false">放置终点</button><button id="autoDrive" aria-pressed="false">自动前往</button><output id="goalInfo" aria-label="终点距离"></output></div>
+<div class="strip"><label>倍速<select id="rate"><option>1</option><option>2</option><option selected>4</option><option>8</option><option>16</option><option>32</option><option>64</option></select></label></div>
 <fieldset><legend>车钟</legend><div id="gears" class="strip"></div></fieldset>
 <fieldset><legend>实际舵位</legend><div id="rudder" role="meter" aria-label="实际舵位" aria-valuemin="-100" aria-valuemax="100"><i></i><b></b></div><div class="scale"><span>左满舵</span><output id="reading">中舵</output><span>右满舵</span></div></fieldset>
 <fieldset><legend>按住打舵</legend><div class="strip"><button data-hold="a">A　左舵</button><button data-hold="d">D　右舵</button></div></fieldset>
@@ -15,7 +16,6 @@
 </section>
 <section id="setupPane" hidden>
 <label>固定地图<select id="maps"></select></label><small id="info"></small>
-<div class="pair"><label>视野<select id="zoom"><option value="1">全图</option><option value="4">跟船 4×</option><option value="8">跟船 8×</option></select></label>
-<label>时间倍率<select id="rate"><option>1</option><option>2</option><option selected>4</option><option>8</option><option>16</option><option>32</option></select></label></div><div id="settings"></div>
+<div class="pair"><label>视野<select id="zoom"><option value="1">全图</option><option value="4">跟船 4×</option><option value="8">跟船 8×</option></select></label></div><div id="settings"></div>
 <small>每格 5 公里。加速时间与倒车响应为估计值。</small></section>
 </div></aside></main><script src="helm_maps.js"></script><script src="helm_free.js"></script></body></html>
