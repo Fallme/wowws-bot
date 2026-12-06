@@ -35,6 +35,7 @@ from core.minimap_geometry import confirm_capture_zones, merge_capture_zones
 from strategy.opening_waypoint import select_cap, stern_has_water
 from strategy.secondary_course import SecondaryCourse, SecondaryLeg
 from core.tracking import MAP_FIX_MAX_GAP, ArrowHeadingFilter, ConsecutivePointFilter, NavigationTargetLock, PoseReacquisition
+from core.contact_motion import EnemyMotionEstimator
 from core.ui import ScreenState
 from core.vision import CaptureZone, PlayerPose, Vision
 from strategy.secondary_movement import (
@@ -150,6 +151,8 @@ class BattleAnalysis:
     minimap_player_normalized: tuple[float, float] | None = None
     minimap_heading: tuple[float, float] | None = None
     nearest_enemy_normalized: tuple[float, float] | None = None
+    enemy_velocity_normalized: tuple[float, float] | None = None
+    enemy_predicted_normalized: tuple[float, float] | None = None
     minimap_contacts: list[dict[str, Any]] = field(default_factory=list)
     contact_scan: str = "unavailable"
     enemy_candidate_count: int | None = None
@@ -274,6 +277,7 @@ class BattleBot:
         self.map_span_km = max(10.0, min(100.0, float(self.strategy.get("map_span_km", 50.0))))
         self.map_motion = MapMotion()
         self.yaw_motion = YawMotion()
+        self.enemy_motion = EnemyMotionEstimator()
         self.native_route_watchdog = NativeRouteWatchdog()
         self._pursuit_contact_samples = deque(maxlen=3)
         self.helm_model = HelmModel(float(self.strategy.get("qe_rudder_shift_seconds", 15.0)))
@@ -675,6 +679,7 @@ class BattleBot:
         self.battle_start_time = now
         self.map_motion = MapMotion()
         self.yaw_motion = YawMotion()
+        self.enemy_motion = EnemyMotionEstimator()
         self.drive_observer = DriveObserver()
         self.native_route_watchdog = NativeRouteWatchdog()
         self._release_manual_steering()
@@ -985,6 +990,7 @@ class BattleBot:
         self.arrow_heading_filter.reset()
         self.map_motion = MapMotion()
         self.yaw_motion = YawMotion()
+        self.enemy_motion.reset()
         self._cached_player_pose_normalized = None
         self._cached_player_heading = None
         self._cached_player_pose_at = 0.0
@@ -1777,6 +1783,7 @@ class BattleBot:
                             self.arrow_heading_filter.reset()
                             self.map_motion = MapMotion()
                             self.yaw_motion = YawMotion()
+                            self.enemy_motion.reset()
                         self._cached_player_pose_normalized = candidate_normalized
                         self._cached_player_heading = tuple(pose.heading)
                         self._cached_player_pose_at = observed_at
@@ -2199,6 +2206,29 @@ class BattleBot:
                             selected_enemy[0] / max(minimap.shape[1], 1),
                             selected_enemy[1] / max(minimap.shape[0], 1),
                         )
+                        predicted_enemy = None
+                        if not analysis.player_pose_cached:
+                            velocity = self.enemy_motion.observe(
+                                analysis.nearest_enemy_normalized, observed_at
+                            )
+                            analysis.enemy_velocity_normalized = velocity
+                            if velocity is not None:
+                                predicted_enemy = self.enemy_motion.predict(
+                                    analysis.nearest_enemy_normalized,
+                                    observed_at,
+                                    12.0,
+                                )
+                        if predicted_enemy is not None:
+                            analysis.enemy_predicted_normalized = predicted_enemy
+                            # Aim the pursuit at where the contact will be, but
+                            # keep range and the console marker on the actual fix.
+                            analysis.minimap_target_bearing = self.vision.relative_bearing(
+                                navigation_pose,
+                                (
+                                    predicted_enemy[0] * minimap.shape[1],
+                                    predicted_enemy[1] * minimap.shape[0],
+                                ),
+                            )
                         if (pursue_enemies and analysis.coast_checked and not analysis.bow_near_shore
                                 and analysis.contact_scan == "observed" and not analysis.navigation_blocked):
                             position = analysis.minimap_player_normalized
@@ -2206,7 +2236,8 @@ class BattleBot:
                                         if math.dist(position,z["position"]) <= z["radius"]*.96), None)
                             analysis.secondary_course = self.secondary_course.plan(
                                 player=position, heading=analysis.minimap_heading,
-                                enemy=analysis.nearest_enemy_normalized, reach=reach, span=self.map_span_km,
+                                enemy=predicted_enemy or analysis.nearest_enemy_normalized,
+                                reach=reach, span=self.map_span_km,
                                 now=observed_at, cap=cap, preferred_side=self.movement.preferred_side,
                                 objective=analysis.navigation_target_normalized,
                                 follow_detour=analysis.navigation_source == "minimap_island_waypoint",
@@ -2911,6 +2942,7 @@ class BattleBot:
             self.engagement_route_planner.reset()
             self.movement.reset()
             self.map_motion = MapMotion()
+            self.enemy_motion.reset()
             self._recovery_waiting_for_pose = True
             self.stuck_recovery.reverse_until = None
             reason = "倒船完成，停车并清除旧航路，等待新船位重新规划"
