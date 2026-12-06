@@ -1489,6 +1489,58 @@ RUNNER = RunnerManager(STORE)
 CALIBRATION = WebCalibrationWorkflow()
 
 
+_EXIT_LOCK = threading.Lock()
+_EXITING = False
+
+
+def exit_control_server(server):
+    """Stop the runner, close the listening socket and end this process.
+
+    A plain ``server.shutdown`` can leave the TCP port in a stale state and
+    the browser keeps retrying, which is what made 'exit' look broken.
+    """
+    global _EXITING
+    with _EXIT_LOCK:
+        if _EXITING:
+            return
+        _EXITING = True
+    time.sleep(0.25)
+    try:
+        RUNNER.stop()
+    except Exception:
+        logger.warning("退出控制台前停止任务失败", exc_info=True)
+    process = getattr(RUNNER, "process", None)
+    if process is not None:
+        try:
+            process.wait(timeout=3.5)
+        except Exception:
+            if process.poll() is None:
+                try:
+                    process.terminate()
+                    process.wait(timeout=2)
+                except Exception:
+                    logger.warning("运行进程未能正常结束，已尝试强制终止", exc_info=True)
+    try:
+        server.shutdown()
+    except Exception:
+        pass
+    try:
+        server.server_close()
+    except Exception:
+        pass
+    port = ""
+    try:
+        port = server.server_address[1]
+    except Exception:
+        pass
+    logger.info("控制台已退出%s，可以关闭网页", f"，端口 {port} 已释放" if port else "")
+    os._exit(0)
+
+
+def _exit_control_server(server):
+    threading.Thread(target=exit_control_server, args=(server,), daemon=True).start()
+
+
 class ControlHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(STATIC_DIR), **kwargs)
@@ -1570,6 +1622,10 @@ class ControlHandler(SimpleHTTPRequestHandler):
             payload = self._payload()
             if path == "/api/run/start":
                 self._json({"ok": True, **RUNNER.start(payload)}, HTTPStatus.CREATED)
+                return
+            if path == "/api/control/exit":
+                self._json({"ok": True, "exiting": True})
+                _exit_control_server(self.server)
                 return
             if path == "/api/control/elevate":
                 if RUNNER.status().get("running"):

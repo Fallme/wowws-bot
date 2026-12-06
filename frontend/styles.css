@@ -180,7 +180,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
   border-color:#3d6f7b;
 }
 .radar-trail{position:absolute;inset:0;z-index:1;width:100%;height:100%;pointer-events:none;overflow:visible}
-.radar-trail polyline{
+.radar-trail path{
   fill:none;stroke:#8ef0dd;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;
   opacity:.92;vector-effect:non-scaling-stroke;filter:drop-shadow(0 0 2px #8ef0dd99);
 }
@@ -311,3 +311,5 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 #routeVisual .radar-zone.friendly{border-color:#3f9e73!important;background:#3f9e731f!important;color:#256449!important}
 #routeVisual .ship-marker{color:#111315!important;filter:none!important}
 #routeVisual .ship-marker::before{background-color:#111315!important}
+.exit-chip{color:#b23b2e;border-color:#d9b0aa}
+.exit-chip:hover{border-color:#b23b2e}
