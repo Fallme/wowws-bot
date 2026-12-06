@@ -40,7 +40,7 @@ function reset(){
  if(!spawn)throw Error('没有可用水域起点');
  ship={...spawn,h:0,v:0,r:0,w:0};trail=[spawn];gear=1;locked=0;trailTime=0;status='';simClock=0;
 spawnPoint={x:spawn.x,y:spawn.y};navGrid=null;navPath=null;navGoal=null;
-goal=null;placing=false;auto=false;el('autoDrive').setAttribute('aria-pressed','false');
+goal=null;placing=false;auto=false;resetAutoMemory();el('autoDrive').setAttribute('aria-pressed','false');
  el('info').textContent=map.islands.length+' 片识别岛岸 · '+(map.score<0?'轮廓待核验':map.score<.5?'轮廓可信度较低':'已作图像对照');
  pause();draw()
 }
@@ -102,16 +102,28 @@ function bearingError(target){
  if(error<0)error+=2*Math.PI;
  return error-Math.PI;
 }
-let avoidSide=0;
+let avoidSide=0,autoLastGoal=null,autoLastDist=0,autoLastAt=0,autoNoProgress=0;
+function resetAutoMemory(){
+ autoLastGoal=null;autoLastDist=0;autoLastAt=0;autoNoProgress=0;
+}
 function autoStep(){
  if(!goal)return;
  const goalDist=Math.hypot(goal.x-ship.x,goal.y-ship.y);
- if(goalDist<250){
+ if(goalDist<300){
   gear=1;auto=false;locked=0;status='已到达终点';
   el('autoDrive').setAttribute('aria-pressed','false');
   return;
  }
  const waypoint=pathWaypoint()||goal;
+ if(autoLastGoal!==goal){autoLastGoal=goal;autoLastDist=goalDist;autoLastAt=simClock;autoNoProgress=0}
+ else if(simClock-autoLastAt>=10){
+  if(goalDist>autoLastDist-3)autoNoProgress+=10;else autoNoProgress=0;
+  autoLastDist=goalDist;autoLastAt=simClock;
+  if(autoNoProgress>=20){
+   // The current path is not closing range: plan again from here.
+   navGoal=null;navPath=null;autoNoProgress=0;
+  }
+ }
  const desired=Math.atan2(waypoint.y-ship.y,waypoint.x-ship.x);
  let best=null,bestScore=-1;
  for(const deg of [0,5,-5,10,-10,15,-15,20,-20,26,-26,32,-32,40,-40,50,-50,65,-65,80,-80,100,-100,120,-120]){
@@ -121,20 +133,44 @@ function autoStep(){
   if(score>bestScore){bestScore=score;best=heading}
  }
  avoidSide=bestScore>=15?0:Math.sign(bearingError(best));
- locked=clamp(bearingError(best)*2.5,-1,1);
- // Full ahead in open water; ease the telegraph only when the corridor is
- // already pinched so the ship can actually follow the chosen turn.
+ locked=clamp(bearingError(best)*2.2-ship.w*10,-1,1);
  const error=Math.abs(bearingError(best));
- gear=bestScore>=15?(error>=40?3:error>=20?4:5):(bestScore>=10?3:2);
+ gear=bestScore<8?1:bestScore<15?2
+  :(error>=30?2:error>=15?3:error>=6?4:5);
+ if(goalDist<800&&gear>3)gear=3;
+ if(goalDist<500&&gear>2)gear=2;
 }
 const NAV=128;
-let navGrid=null,navPath=null,navGoal=null,spawnPoint=null;
+let navGrid=null,navReachable=null,navPath=null,navGoal=null,spawnPoint=null;
 function navCell(x,y){return [clamp(Math.floor(x/span*NAV),0,NAV-1),clamp(Math.floor(y/span*NAV),0,NAV-1)]}
 function buildNavGrid(){
  navGrid=new Uint8Array(NAV*NAV);
  for(let y=0;y<NAV;y++)for(let x=0;x<NAV;x++){
   navGrid[y*NAV+x]=collision((x+.5)*span/NAV,(y+.5)*span/NAV,0)?1:0;
  }
+ navReachable=new Uint8Array(NAV*NAV);
+ const origin=(typeof training!=='undefined'&&training)?spawnPoint:(ship||spawnPoint);
+ if(!origin)return;
+ const [sx,sy]=navCell(origin.x,origin.y);
+ const queue=[sy*NAV+sx];
+ if(navGrid[queue[0]])return;
+ navReachable[queue[0]]=1;
+ for(let head=0;head<queue.length;head++){
+  const id=queue[head],x=id%NAV,y=(id/NAV)|0;
+  for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){
+   const nx=x+dx,ny=y+dy;
+   if(nx<0||ny<0||nx>=NAV||ny>=NAV)continue;
+   const nid=ny*NAV+nx;
+   if(navGrid[nid]||navReachable[nid])continue;
+   navReachable[nid]=1;queue.push(nid);
+  }
+ }
+}
+function reachableWater(x,y){
+ if(!navGrid)buildNavGrid();
+ if(!navReachable)return !blocked(x,y);
+ const [cx,cy]=navCell(x,y);
+ return !!navReachable[cy*NAV+cx];
 }
 function nearestFree(cx,cy){
  for(let r=0;r<=8;r++)for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){
@@ -202,7 +238,7 @@ function pathWaypoint(){
  if(!goal)return null;
  if(navGoal!==goal){navGoal=goal;navPath=findPath(ship,goal)}
  if(navPath&&navPath.length){
-  while(navPath.length&&Math.hypot(navPath[0].x-ship.x,navPath[0].y-ship.y)<350)navPath.shift();
+  while(navPath.length&&Math.hypot(navPath[0].x-ship.x,navPath[0].y-ship.y)<600)navPath.shift();
   if(navPath.length)return navPath[0];
  }
  return goal;
@@ -250,9 +286,9 @@ canvas.onpointerdown=e=>{
   const rect=canvas.getBoundingClientRect(),cam=camera();
   const x=cam.left+(e.clientX-rect.left)*cam.view/rect.width;
   const y=cam.top+(e.clientY-rect.top)*cam.view/rect.height;
-  if(collision(x,y,0))status='终点必须远离山体';
+  if(!goalAllowed(x,y))status='终点必须远离山体且与本舰连通（封闭水域不可达）';
   else{
-   goal={x,y};navGoal=null;
+   goal={x,y};navGoal=null;resetAutoMemory();
    status=auto?'已更新终点':'终点已放置，点“自动前往”开始';
   }
   draw();return;
@@ -277,7 +313,7 @@ canvas.onpointermove=e=>{
  const x=drag.originX+(e.clientX-drag.x)*drag.camera.view/rect.width;
  const y=drag.originY+(e.clientY-drag.y)*drag.camera.view/rect.height;
  if(!dragAllowed(x,y,ship.h)){status='船不能放到山上'}
- else if(x!==ship.x||y!==ship.y){ship.x=x;ship.y=y;trail=[{x,y}];trailTime=0;status=''}
+ else if(x!==ship.x||y!==ship.y){ship.x=x;ship.y=y;trail=[{x,y}];trailTime=0;navGrid=null;navReachable=null;navPath=null;navGoal=null;status=''}
  draw();
 };
 canvas.onlostpointercapture=()=>{drag=null;draw()};
@@ -331,7 +367,7 @@ window.addEventListener('keydown',e=>{
  if(k==='q'||k==='e')lockRudder(k==='q'?-1:1)}
 });
 window.addEventListener('keyup',e=>keys.delete(e.key.toLowerCase()));
-window.addEventListener('blur',pause);document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});
+window.addEventListener('blur',()=>{if(!training)pause()});document.addEventListener('visibilitychange',()=>{if(document.hidden&&!training)pause()});
 el('maps').onchange=reset;el('zoom').onchange=()=>{draw();canvas.focus()};el('rate').onchange=()=>canvas.focus();el('reset').onclick=reset;el('play').onclick=toggle;
 el('autoDrive').onclick=()=>{
  if(!goal){status='请先点击海图放置终点';draw();return}
@@ -344,12 +380,20 @@ el('mapCycle').onclick=()=>{
  el('maps').value=ids[(index+1)%ids.length];
  reset();
 };
-let training=false,trainAbort=false,trainStats=null,trainIndex=0,trainTotal=0,trainSaved=null;
+let training=false,trainAbort=false,trainStats=null,trainIndex=0,trainTotal=0,trainSaved=null,trainLog=[];
 function newTrainStats(){return{success:0,collision:0,stuck:0,timeout:0,nopath:0,successTime:0}}
+function goalAllowed(x,y){
+ if(collision(x,y,0)||!reachableWater(x,y))return false;
+ for(let k=0;k<8;k++){
+  const angle=k*Math.PI/4;
+  if(blocked(x+250*Math.cos(angle),y+250*Math.sin(angle)))return false;
+ }
+ return true;
+}
 function randomTrainingGoal(){
  for(let k=0;k<200;k++){
   const x=(.05+Math.random()*.9)*span,y=(.05+Math.random()*.9)*span;
-  if(blocked(x,y))continue;
+  if(!goalAllowed(x,y))continue;
   const away=Math.hypot(x-spawnPoint.x,y-spawnPoint.y);
   if(away<4000||away>16000)continue;
   return {x,y};
@@ -358,7 +402,7 @@ function randomTrainingGoal(){
 }
 function runTrainingEpisode(){
  ship={...spawnPoint,h:0,v:0,r:0,w:0};trail=[{x:ship.x,y:ship.y}];trailTime=0;simClock=0;
- gear=5;locked=0;avoidSide=0;auto=true;status='';playing=false;navGoal=null;navPath=null;
+ gear=5;locked=0;avoidSide=0;auto=true;status='';playing=false;navGoal=null;navPath=null;resetAutoMemory();
  let picked=null;
  for(let k=0;k<3&&!picked;k++){
   const candidate=randomTrainingGoal();
@@ -368,30 +412,53 @@ function runTrainingEpisode(){
  }
  if(!picked){trainStats.nopath++;return}
  goal=picked;navGoal=picked;
+ const record={goal:{x:Math.round(picked.x),y:Math.round(picked.y)},result:null,route:[]};
  let lastDistance=Math.hypot(goal.x-ship.x,goal.y-ship.y),slowSeconds=0;
- for(let step=0;step<7500;step++){
+ for(let step=0;step<12000;step++){
   if(step%5===0)autoStep();
   advance(0.2);
-  if(status.includes('触岸')){trainStats.collision++;return}
-  if(!auto){trainStats.success++;trainStats.successTime+=step*.2;return}
+  if(step%25===0)record.route.push([
+   Math.round(ship.x),Math.round(ship.y),
+   Number(ship.h.toFixed(3)),Number(ship.r.toFixed(2)),gear
+  ]);
+  if(status.includes('触岸')){
+   const blockedDirs=[];
+   for(let k=0;k<16;k++){
+    const angle=k*Math.PI/8;
+    if(blocked(ship.x+450*Math.cos(angle),ship.y+450*Math.sin(angle)))blockedDirs.push(k*22.5);
+   }
+   record.result='collision';
+   record.collision={x:Math.round(ship.x),y:Math.round(ship.y),
+    headingDeg:Math.round(((ship.h*180/Math.PI+90)%360+360)%360),
+    speedKn:Number((ship.v/.514444).toFixed(1)),rudder:Number(ship.r.toFixed(2)),
+    blockedDirs,goalDistKm:Number((Math.hypot(goal.x-ship.x,goal.y-ship.y)/1000).toFixed(1)),
+    seconds:Number((step*.2).toFixed(0)),lastCommands:record.route.slice(-6)};
+   trainStats.collision++;trainLog.push(record);return}
+  if(!auto){record.result='success';record.seconds=step*.2;trainStats.success++;trainStats.successTime+=step*.2;trainLog.push(record);return}
   if(step%25===0){
    const distance=Math.hypot(goal.x-ship.x,goal.y-ship.y);
-   if(distance>lastDistance-1&&(ship.v/.514444)<2)slowSeconds+=5;
+   if(distance>lastDistance-1&&(ship.v/.514444)<0.5&&gear>=3)slowSeconds+=5;
    else slowSeconds=0;
    lastDistance=distance;
-   if(slowSeconds>=20){trainStats.stuck++;return}
+   if(slowSeconds>=20){record.result='stuck';trainStats.stuck++;trainLog.push(record);return}
   }
  }
- trainStats.timeout++;
+ record.result='timeout';trainStats.timeout++;trainLog.push(record);
+ if(trainLog.length>4000)trainLog.shift();
 }
 function reportTraining(){
  const s=trainStats||newTrainStats(),done=Math.max(1,trainIndex);
  const progress=el('trainProgress');
  progress.max=trainTotal;progress.value=trainIndex;
+ const lastCollision=[...trainLog].reverse().find(item=>item.result==='collision');
  el('trainStatus').textContent=
   `${trainIndex}/${trainTotal} 轮 · 成功 ${s.success} (${(s.success/done*100).toFixed(1)}%)`
   +` · 触岸 ${s.collision} · 卡住 ${s.stuck} · 超时 ${s.timeout} · 无路 ${s.nopath}`
-  +` · 平均 ${(s.successTime/Math.max(1,s.success)).toFixed(0)} s`;
+  +` · 平均 ${(s.successTime/Math.max(1,s.success)).toFixed(0)} s`
+  +(lastCollision?`\n最近触岸：航向 ${lastCollision.collision.headingDeg}°、`
+    +`${lastCollision.collision.speedKn} kn、舵 ${lastCollision.collision.rudder}、`
+    +`岸线方向 [${lastCollision.collision.blockedDirs.join(',')}]°、`
+    +`距终点 ${lastCollision.collision.goalDistKm} km`:'');
 }
 function restoreAfterTraining(){
  training=false;
@@ -425,7 +492,18 @@ function startTraining(){
 }
 el('trainStart').onclick=startTraining;
 el('trainStop').onclick=()=>{trainAbort=true};
-el('trainClear').onclick=()=>{if(!training){trainStats=null;el('trainStatus').textContent='未开始';el('trainProgress').value=0}};
+el('trainClear').onclick=()=>{if(!training){trainStats=null;trainLog=[];el('trainStatus').textContent='未开始';el('trainProgress').value=0}};
+el('trainExport').onclick=()=>{
+ if(!trainStats)return;
+ const payload={map:el('maps').value,mapName:(helmMaps[el('maps').value]||{}).name||'',
+  generatedAt:new Date().toISOString(),rounds:trainIndex,stats:{...trainStats},
+  collisions:trainLog.filter(item=>item.result==='collision').slice(-300),
+  episodes:trainLog.slice(-2000)};
+ const blob=new Blob([JSON.stringify(payload)],{type:'application/json'});
+ const url=URL.createObjectURL(blob),link=document.createElement('a');
+ link.href=url;link.download='wows_trial_training_'+Date.now()+'.json';
+ link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
 for(const button of document.querySelectorAll('[data-rounds]'))button.onclick=()=>{el('trainRounds').value=button.dataset.rounds};
 function fitControls(){
  const panel=document.querySelector('aside'),box=el('controls'),css=getComputedStyle(panel);
