@@ -58,6 +58,7 @@
           <div><p>LOCAL BATTLE AUTOMATION</p><h1>战舰自动化控制台</h1></div>
         </div>
         <div class="header-tools">
+          <button type="button" class="update-chip" id="openHelm" aria-haspopup="dialog" aria-controls="helmDialog" title="打开海图试航">测试</button>
           <div class="update-panel" id="updatePanel">
             <button type="button" class="update-chip" id="updateChip" aria-haspopup="dialog" aria-expanded="false" title="检查更新">
               <span class="update-dot" id="updateDot"></span><span id="updateVersion">更新</span>
@@ -68,7 +69,7 @@
                 <div><dt>当前版本</dt><dd id="updateCurrent">—</dd></div>
                 <div><dt>最新版本</dt><dd id="updateLatest">—</dd></div>
                 <div><dt>最近提交</dt><dd id="updateCommit">—</dd></div>
-                <div><dt>活跃用户</dt><dd id="updateActive">—</dd></div>
+                <div><dt>使用情况</dt><dd id="updateActive">—</dd></div>
               </dl>
               <p class="update-note" id="updateNote">正在读取更新信息…</p>
               <div class="update-actions">
@@ -214,5 +215,16 @@
       </section>
     </main>
     <div class="toast" id="toast" role="status"></div><script src="/update-panel.js?v=20261101_1" defer></script><script src="/theme-switcher.js?v=20261029_2" defer></script><script src="/app.js?v=20260927_2" defer></script>
-  </body>
+  <dialog id="helmDialog" aria-label="海图试航" style="width:min(1100px,94vw);height:min(850px,92vh);padding:0;border:1px solid var(--line-2,#777);border-radius:9px;background:var(--surface,#fff)">
+  <form method="dialog" style="height:40px;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-bottom:1px solid var(--line,#ddd);color:var(--ink,currentColor)"><strong>海图试航</strong><button type="submit" aria-label="关闭海图试航" title="关闭" style="width:28px;height:28px;padding:0;border:1px solid var(--line-2,#ccd1d2);border-radius:50%;background:var(--surface-2,#f4f5f6);color:inherit;font:20px/1 system-ui;cursor:pointer">×</button></form>
+  <iframe title="模拟驾驶大地图" style="display:block;border:0;width:100%;height:calc(100% - 40px)"></iframe>
+</dialog>
+<script>
+(() => {
+  const panel=document.getElementById('helmDialog'), frame=panel.querySelector('iframe');
+  document.getElementById('openHelm').onclick=()=>{panel.showModal();frame.src='helm_free.html'};
+  panel.addEventListener('close',()=>{frame.removeAttribute('src')});
+})();
+</script>
+</body>
 </html>

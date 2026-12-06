@@ -10,6 +10,7 @@ from core import updater
 
 @pytest.fixture(autouse=True)
 def isolated_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(updater, "DATA_DIR", tmp_path)
     monkeypatch.setattr(updater, "VERSION_PATH", tmp_path / "VERSION")
     monkeypatch.setattr(updater, "STATUS_PATH", tmp_path / "update_status.json")
     monkeypatch.setattr(updater, "INSTALL_ID_PATH", tmp_path / "install_id")
@@ -102,7 +103,7 @@ def test_collect_reports_update_and_persists_status(monkeypatch):
     monkeypatch.setattr(updater, "_latest_commit", lambda: {"message": "release"})
     monkeypatch.setattr(updater, "_github_traffic", lambda: {})
     monkeypatch.setattr(updater, "_telemetry_stats", lambda: {})
-    monkeypatch.setattr(updater, "_send_heartbeat", lambda version: None)
+    monkeypatch.setattr(updater, "_send_heartbeat", lambda version, count=None: None)
 
     result = updater.check_for_updates()
 

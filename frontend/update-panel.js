@@ -30,7 +30,6 @@
     var update = data.update_available === true;
     var commit = data.commit || {};
     var stats = data.stats || {};
-    var github = data.github || {};
     chip.classList.toggle("has-update", update);
     chip.title = update
       ? "发现新版本 " + latest
@@ -48,19 +47,15 @@
         .filter(Boolean)
         .join(" · ");
     }
-    if (Number.isFinite(stats.active_30d)) {
-      text(
-        "updateActive",
-        "7天 " + (stats.active_7d || 0) + " · 30天 " + stats.active_30d
-      );
-    } else if (Number.isFinite(github.clones_unique_14d)) {
-      text(
-        "updateActive",
-        "克隆 " + github.clones_unique_14d + " · 访问 " +
-          (github.views_unique_14d || 0) + "（14天）"
-      );
-    } else {
-      text("updateActive", "未配置统计");
+    var days = [7, 30].find(function (n) {
+      return Number.isSafeInteger(stats["active_" + n + "d"]) && stats["active_" + n + "d"] >= 0;
+    });
+    text("updateActive", days
+      ? "最近 " + days + " 天有 " + stats["active_" + days + "d"] + " 人用过"
+      : "暂无使用人数统计");
+    if (Number.isSafeInteger(stats.local_git_events)) {
+      var activity = Number.isSafeInteger(stats.git_events) ? "已接入设备更新 / 拉取 " + stats.git_events + " 次" : "本机更新 / 拉取 " + stats.local_git_events + " 次";
+      text("updateActive", days ? document.getElementById("updateActive").textContent + " · " + activity : activity);
     }
     var note = "已是最新版本。";
     if (data.error) {
@@ -108,8 +103,18 @@
       });
   }
 
+  function alignPopover() {
+    if (popover.hidden) return;
+    popover.style.right = "0px";
+    var bounds = popover.getBoundingClientRect();
+    var shift = Math.max(12 - bounds.left, Math.min(0, window.innerWidth - 12 - bounds.right));
+    popover.style.right = -shift + "px";
+  }
+
+  window.addEventListener("resize", alignPopover);
   function open(show) {
     popover.hidden = !show;
+    if (show) alignPopover();
     chip.setAttribute("aria-expanded", String(show));
   }
 
@@ -126,7 +131,7 @@
     load(true);
   });
   document.addEventListener("click", function (event) {
-    if (!popover.hidden && event.target !== chip) {
+    if (!popover.hidden && !popover.contains(event.target) && !chip.contains(event.target)) {
       open(false);
     }
   });

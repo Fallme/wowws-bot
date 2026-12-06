@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>海图试航</title><link rel="stylesheet" href="helm_free.css"></head>
+<body><main>
+<div id="water"><div id="plot"><canvas id="chart" title="点击海图放置终点；点船选中后可滚轮调向" width="900" height="900" tabindex="0" aria-label="模拟海图，W S 加减车钟，A D 操舵，点击海图放置终点"></canvas><span id="vessel" aria-label="舰船位置"></span></div></div>
+<aside><div id="controls">
+<nav aria-label="试航面板"><button id="driveTab" aria-pressed="true">操舵台</button><button id="setupTab" aria-pressed="false">试航设置</button></nav>
+<section id="drivePane">
+<div class="run"><output id="telemetry" aria-label="船况"></output><output id="simTime" aria-label="对局时间">0:00</output><button id="play">开始</button><button id="reset">复位</button></div>
+<div class="strip"><button id="autoDrive" aria-pressed="false">自动驾驶</button><button id="mapCycle">切换地图</button><output id="goalInfo" aria-label="终点距离"></output></div>
+<div class="strip"><label class="rateLabel">倍速<input id="rate" type="range" min="1" max="128" step="1" value="4" aria-label="时间倍速"><output id="rateOut">4×</output></label></div>
+<fieldset><legend>车钟</legend><div id="gears" class="strip"></div></fieldset>
+<fieldset><legend>实际舵位</legend><div id="rudder" role="meter" aria-label="实际舵位" aria-valuemin="-100" aria-valuemax="100"><i></i><b></b><s id="rudderTarget"></s></div><div class="scale"><span>左满舵</span><output id="reading">中舵</output><span>右满舵</span></div></fieldset>
+<fieldset><legend>按住打舵</legend><div class="strip"><button data-hold="a">A　左舵</button><button data-hold="d">D　右舵</button></div></fieldset>
+<fieldset><legend>固定舵位</legend><div class="strip"><button data-lock="-1">Q　左一级</button><button data-lock="0">回中</button><button data-lock="1">E　右一级</button></div></fieldset>
+<fieldset id="poseEditor" hidden><legend>船只定位</legend><form id="bearingForm"><label>航向 ° <input id="bearing" type="number" min="0" max="360" step="any" required></label> <button>应用</button></form><small>正北为 0°，顺时针递增。滚轮每格 5°，Shift 微调 1°。</small></fieldset>
+<fieldset><legend>自动测试</legend>
+<div class="strip"><label>轮数 <input id="trainRounds" type="number" min="10" max="5000" step="100" value="1000"></label><button id="trainStart">开始测试</button><button id="trainStop">停止</button></div>
+<div class="strip"><button data-rounds="1000">1000 轮</button><button data-rounds="2000">2000 轮</button><button id="trainClear">清空结果</button><button id="trainExport">导出记录</button></div>
+<progress id="trainProgress" max="1000" value="0" aria-label="测试进度"></progress>
+<output id="trainStatus" class="trainStats">未开始</output>
+</fieldset>
+</section>
+<section id="setupPane" hidden>
+<label>固定地图<select id="maps"></select></label><small id="info"></small>
+<div class="pair"><label>视野<select id="zoom"><option value="1">全图</option><option value="4">跟船 4×</option><option value="8">跟船 8×</option></select></label></div><div id="settings"></div>
+<small>每格 5 公里。加速时间与倒车响应为估计值。</small></section>
+</div></aside></main><script src="helm_maps.js"></script><script src="helm_free.js"></script></body></html>
