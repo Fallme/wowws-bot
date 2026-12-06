@@ -31,7 +31,7 @@ def test_close_contact_selects_actual_second_notch_inside_and_outside_cap(inside
 
 
 def test_contact_speed_hysteresis_reset_and_missing_measurement():
-    movement = SecondaryMovementController()
+    movement = SecondaryMovementController(secondary_range_km=10.0)
     for distance, expected in [(10.2, 1.0), (10, .5), (10.4, .5), (9.9, .5), (11.1, 1)]:
         assert movement.plan(contact(distance)).throttle == expected
     assert movement.plan(contact(9)).throttle == .5

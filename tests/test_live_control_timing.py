@@ -124,7 +124,7 @@ def test_aged_helm_rechecks_scene_pose_water_and_contact(policy, change, allowed
         current.capture_zone_center_normalized, current.capture_zone_radius_normalized = (.5, .5), .1
     assert bot._recheck_delayed_helm(current) is allowed
     assert current.steering_frame_age_ms == 4500
-    assert bool(bot._guard_coast.call_count) == (change == "coast")
+    bot._guard_coast.assert_not_called()  # A stale helm recheck must never brake.
     assert not policy.calls
 
 

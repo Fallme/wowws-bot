@@ -391,17 +391,19 @@ class SecondaryMovementController:
                 state.minimap_target_bearing, state.map_center_bearing, state.map_center_distance_km,
                 crossed_center=state.crossed_center,
             )
-        # One kilometre of hysteresis prevents telegraph chatter around 10 km.
+        # Use the ship's own reach; allow one kilometre before leaving contact.
         self._contact_slowdown = bool(reliable_contact and distance <= (
-            11.0 if self._contact_slowdown else 10.0
+            self.secondary_range_km + (1.0 if self._contact_slowdown else 0.0)
         ))
         command = self._plan(state)
-        if self._contact_slowdown and not state.secondary_course and not state.confirmed_cap and command.mode not in {
+        in_cap = state.confirmed_cap and state.inside_capture_point
+        if (self._contact_slowdown or in_cap) and command.mode not in {
             MovementMode.AVOID_ISLAND, MovementMode.EVADE, MovementMode.SEPARATE,
             MovementMode.DISENGAGE,
         }:
             command = replace(command, throttle=0.5,
-                              reason=f"小地图接敌{distance:.1f}km，保持前进二挡")
+                              reason=command.reason + ("；已进圈，保持半速" if in_cap
+                                                       else f"；接敌{distance:.1f}km，保持半速"))
         return command
 
     def _plan(self, state: SecondaryMovementInput) -> MovementCommand:
@@ -463,8 +465,8 @@ class SecondaryMovementController:
             rudder = (state.kinematic_rudder if state.kinematic_rudder is not None else
                       self._route_rudder(state, pursue_enemy=False, inside_capture=inside))
             return MovementCommand(MovementMode.CAPTURE if inside else MovementMode.ROUTE_TRANSIT,
-                                   .25 if inside else 1., rudder,
-                                   "占领圈内保持一挡前进" if inside else "沿可通航航段驶向占领点")
+                                   .5 if inside else 1., rudder,
+                                   "占领圈内保持半速前进" if inside else "沿可通航航段驶向占领点")
         if state.elapsed < self.straight_opening_seconds and not state.generic_fallback:
             return MovementCommand(MovementMode.ROUTE_PLANNING, 1.0, 0.0,
                                    "开局直航建立真实航迹，避山始终优先")
@@ -486,7 +488,7 @@ class SecondaryMovementController:
                       else (0.0 if (in_range and abs(bearing) <= 1/3) or abs(bearing) < 0.035 else self._clamp(bearing * 2)))
             return MovementCommand(
                 MovementMode.BRAWL if in_range else MovementMode.APPROACH,
-                (0.25 if state.inside_capture_point else 0.5) if in_range else 1.0, rudder,
+                0.5 if in_range else 1.0, rudder,
                 "已进入副炮接战距离，保持接敌" if in_range else "敌舰优先，全速沿可通航路径进入副炮范围",
             )
         # Route-planner arrival is historical and can remain true after the

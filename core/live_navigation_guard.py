@@ -9,6 +9,7 @@ class HelmFix:
     point: tuple
     heading: tuple
     bow_near_shore: bool
+    avoidance_rudder: float = 0.
 
 
 def read_helm_fix(vision, frame, geometry, islands):
@@ -27,4 +28,5 @@ def read_helm_fix(vision, frame, geometry, islands):
         return None
     risk = (vision.find_island_risk(mini, pose, island_outlines=islands)
             if geometry.get("source") == "grid" and islands else None)
-    return HelmFix(mini, point, pose.heading, risk is not None and risk.distance <= .022)
+    return HelmFix(mini, point, pose.heading, risk is not None and risk.distance <= .022,
+                   getattr(risk, "avoidance_rudder", 0.))

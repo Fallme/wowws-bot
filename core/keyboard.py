@@ -279,6 +279,18 @@ class KeyboardController:
         self._set_throttle_notch(self._notch_for(throttle))
         self._record("throttle", throttle, self._rudder_notch / self.MAX_RUDDER_NOTCH)
 
+    def set_half_from_hud(self, observed):
+        """Step directly from the visible gear; native steering remains untouched."""
+        if observed not in (-1, 0, 1, 2, 3, 4):
+            return False
+        self._ensure_target_focus()
+        for _ in range(abs(2 - observed)):
+            self._ensure_target_focus()
+            self.device.tap("s" if observed > 2 else "w")
+        self._throttle_notch, self._throttle_known = 2, True
+        self._record("throttle", .5, self._rudder_notch / self.MAX_RUDDER_NOTCH)
+        return True
+
     def reverse_escape(self):
         """Explicit bounded-recovery input; ordinary navigation stays forward-only."""
         self._ensure_target_focus()

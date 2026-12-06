@@ -95,17 +95,15 @@ def _grid_in_corner(image, side, *, allow_inset=False):
 
 
 def confirm_capture_zones(samples, zones, shape, required=3):
-    """Confirm one complete, consecutive point layer with small pixel jitter."""
+    """Vote per objective; occluding C must not discard A and B's evidence."""
     height, width = shape[:2]
     scale = min(height, width)
     normalized = [replace(z, center=(z.center[0] / width, z.center[1] / height),
                           radius=z.radius / scale) for z in zones]
     samples.append(normalized)
     required = max(2, int(required))
-    recent = list(samples)[-required:]
-    if len(recent) < required or not normalized or any(
-        len(frame) != len(normalized) for frame in recent
-    ):
+    recent = list(samples)[-(required + 2):]
+    if len(recent) < required or not normalized:
         return None
     confirmed = []
     for candidate in normalized:
@@ -115,9 +113,9 @@ def confirm_capture_zones(samples, zones, shape, required=3):
                         if math.dist(z.center, candidate.center) <= .015
                         and abs(z.radius - candidate.radius) <= .012
                         and (not z.label or not candidate.label or z.label == candidate.label)]
-            if eligible:
-                matches.append(min(eligible, key=lambda z: math.dist(z.center, candidate.center)))
-        if len(matches) != required:
+            if len(eligible) == 1:
+                matches.append(eligible[0])
+        if len(matches) < required:
             continue
         center = np.median([z.center for z in matches], axis=0)
         radius = float(np.median([z.radius for z in matches]))
@@ -128,3 +126,23 @@ def confirm_capture_zones(samples, zones, shape, required=3):
         confirmed.append(replace(candidate, center=(round(center[0] * width), round(center[1] * height)),
                                  radius=radius * scale, label=label))
     return confirmed or None
+
+
+def merge_capture_zones(locked, confirmed, shape):
+    """Preserve confirmed geometry, enrich labels/ownership, add only distinct circles."""
+    result = list(locked)
+    scale = min(shape[:2])
+    for seen in confirmed or ():
+        nearby = [i for i, z in enumerate(result)
+                  if math.dist(z.center, seen.center) <= max(.023 * scale, .55 * z.radius)]
+        named = [i for i, z in enumerate(result) if seen.label and z.label == seen.label]
+        if len(nearby) == 1:
+            i = nearby[0]
+            old = result[i]
+            if ((not old.label or not seen.label or old.label == seen.label)
+                    and (not named or named == [i])):
+                result[i] = replace(old, label=old.label or seen.label,
+                                    state=old.state if seen.state == "unknown" else seen.state)
+        elif not nearby and not named:
+            result.append(seen)
+    return result

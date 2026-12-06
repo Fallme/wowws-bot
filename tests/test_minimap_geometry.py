@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
-from core.minimap_geometry import confirm_capture_zones, minimap_grid_bounds
+from core.minimap_geometry import confirm_capture_zones, merge_capture_zones, minimap_grid_bounds
 from core.vision import CaptureZone, Vision
 
 
@@ -28,14 +28,24 @@ def test_point_layer_requires_three_complete_consecutive_frames():
     assert confirmed[0].center[0] == 101
 
 
-def test_a_missing_point_frame_invalidates_old_vote():
+def test_occluded_c_does_not_invalidate_a_or_b_votes():
     samples = deque(maxlen=5)
     for offset in (0, 1):
         assert confirm_capture_zones(samples, layer(offset), (600, 600, 3)) is None
-    assert confirm_capture_zones(samples, layer()[:2], (600, 600, 3)) is None
-    assert confirm_capture_zones(samples, layer(2), (600, 600, 3)) is None
-    assert confirm_capture_zones(samples, layer(1), (600, 600, 3)) is None
-    assert confirm_capture_zones(samples, layer(), (600, 600, 3)) is not None
+    shape = (600, 600, 3)
+    assert [z.label for z in confirm_capture_zones(samples, layer()[:2], shape)] == ["A","B"]
+    assert [z.label for z in confirm_capture_zones(samples, layer(2), shape)] == ["A","B","C"]
+
+
+def test_merge_supplements_a_without_moving_it_or_duplicating_labels():
+    shape = (600, 600, 3)
+    locked = layer()[:1]
+    updated = merge_capture_zones(locked, layer(2), shape)
+    assert updated[0].center == locked[0].center
+    assert [z.label for z in updated] == list("ABC")
+    conflict = CaptureZone((529, 499), 40, "B", "friendly")
+    assert merge_capture_zones(updated, [conflict], shape) == updated
+    assert merge_capture_zones(updated, [], shape) == updated
 
 
 def grid_frame(width, height, size, inset=8):

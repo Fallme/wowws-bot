@@ -45,12 +45,12 @@ def test_real_circle_constrains_position_and_gear_and_does_not_disable_collision
     sample(p,1.)
     cap = ((.3,.5), .07)
     leg = sample(p,2.,cap=cap)
-    assert math.dist(leg.point,cap[0]) < cap[1] and leg.throttle == .25
+    assert math.dist(leg.point,cap[0]) < cap[1] and leg.throttle == .5
     assert sample(p,3.,cap=((.26,.5), .04)) is None
     policy = SecondaryMovementController(pursue_enemies=True)
     common = dict(elapsed=5,health=1,visible_target=False,confirmed_cap=True,inside_capture_point=True,
                   minimap_distance_km=9,minimap_target_bearing=0.,secondary_course=leg)
-    assert policy.plan(SecondaryMovementInput(**common)).throttle == .25
+    assert policy.plan(SecondaryMovementInput(**common)).throttle == .5
     avoid = policy.plan(SecondaryMovementInput(**common,island_distance=.01,island_avoidance_rudder=-1))
     assert avoid.mode == MovementMode.AVOID_ISLAND
 

@@ -32,25 +32,25 @@ def test_backoff_and_first_leg_cannot_cut_the_intervening_island():
     assert water_target(im*0,grid,None,player,cap) is None
 
 
-def test_brake_at_speed_then_back_only_when_stern_clear_and_abort_on_pose_loss():
+def test_native_keeps_helm_then_local_recovery_requires_a_confirmed_grounding():
     bot, backend = native_bot()
     frame = analysis(coast_checked=True, bow_near_shore=True, stern_water=True,
                      island_avoidance_rudder=0., speed_knots=9.3)
     bot._execute_rules(frame, 40.)
-    assert backend.actual_notch == 0 and not bot.opening_autopilot_active
-    assert backend.notch_history[1] < backend.notch_history[0]
-    count = len(backend.events)
-    bot._execute_rules(frame, 41.)
-    assert len(backend.events) == count
+    assert backend.actual_notch == 4 and bot.opening_autopilot_active and not backend.events
+    bot.opening_autopilot_active = False
+    assert not bot._guard_coast(frame,41.)
     frame.speed_knots = .7
     frame.stern_water = False
-    bot._execute_rules(frame, 43.)
-    assert len(backend.events) == count
+    for t in (42.,45.,48.):
+        assert not bot._guard_coast(frame,t)
+    assert bot._guard_coast(frame,50.)
+    assert backend.actual_notch == 0
     frame.stern_water = True
-    bot._execute_rules(frame, 44.)
+    assert bot._guard_coast(frame,53.)
     assert backend.actual_notch == -1
     frame.player_pose_cached = True
-    bot._execute_rules(frame,45.)
+    assert bot._guard_coast(frame,54.)
     assert backend.actual_notch == 0 and bot.stuck_recovery.reverse_until is None
 
 
@@ -81,4 +81,16 @@ def test_real_cap_takes_priority_over_enemy_even_in_opening():
         minimap_distance_km=5.,minimap_target_bearing=.6,capture_point_bearing=-.3,
         confirmed_cap=True,inside_capture_point=True)
     command = policy.plan(frame)
-    assert command.throttle == .25 and command.rudder <= 0
+    assert command.throttle == .5 and command.rudder <= 0
+
+
+def test_native_half_uses_hud_not_cached_gear_and_never_repeats_s_on_stale_order():
+    from types import SimpleNamespace
+    bot, backend = native_bot()
+    orders = iter([None, 4, 4, 4, 2])
+    bot.vision = SimpleNamespace(read_engine_order=lambda _: next(orders))
+    bot._battle_capture_zone_layout = [dict(position=(.5,.5),radius=.08,state="neutral")]
+    for t in (40.,42.,44.,46.,48.):
+        bot._execute_rules(analysis(),t)
+    assert backend.actual_notch == 2 and bot._native_slow and bot.opening_autopilot_active
+    assert backend.events == [("tap","s"), ("tap","s")]

@@ -2068,6 +2068,23 @@ def wait_for_battle(
                 and hasattr(bot, "gamepad")
                 and battle_frames >= 2
             ):
+                # Throttle belongs to the verified battle HUD, not to the
+                # tiny player arrow (which may render seconds later).
+                pending_setup = bool(getattr(bot, "_opening_autopilot_retry_pending", False))
+                if (not pending_setup and not getattr(bot, "opening_autopilot_active", False)
+                        and not getattr(bot, "_opening_motion_prestarted", False)):
+                    if operation_paused(bot):
+                        continue
+                    ahead = (getattr(bot.gamepad, "reassert_full_speed", None)
+                             or getattr(bot.gamepad, "full_speed", None))
+                    if ahead is not None:
+                        try:
+                            ahead()
+                            setattr(bot, "_opening_motion_prestarted", True)
+                            logger.info("新局 HUD 已确认，已下发 FULL；等待车钟回读及玩家箭头")
+                        except RuntimeError:
+                            logger.info("前台或暂停互锁阻止开局加速，本帧不操作")
+                            continue
                 find_minimap = getattr(bot.vision, "find_minimap", None)
                 find_player_pose = getattr(
                     bot.vision,
@@ -2101,27 +2118,8 @@ def wait_for_battle(
                         "结束入局等待，由战斗控制继续定位，不消耗 M 图尝试"
                     )
                     return True
-                # Start movement on the first reliable post-loading HUD frame.
-                # Clock OCR can take several seconds on its first GPU call, so
-                # start the engine immediately, then establish native
-                # autopilot while lifecycle identity is confirmed in the
-                # background.  A failed map click must never leave a ship at
-                # STOP while the clock/OCR checks continue.
+                # The telegraph was primed above. Only the map requires a pose.
                 opening_attempted = True
-                reassert = getattr(bot.gamepad, "reassert_full_speed", None)
-                try:
-                    pending_setup = bool(getattr(bot, "_opening_autopilot_retry_pending", False))
-                    if pending_setup:
-                        logger.info("自动航行配置待恢复：先复核已有航线，避免全速指令取消航线")
-                    elif reassert is not None:
-                        reassert()
-                    else:
-                        bot.gamepad.full_speed()
-                    if not pending_setup:
-                        setattr(bot, "_opening_motion_prestarted", True)
-                        logger.info("新一局 HUD 已出现，已立即下发全速前进")
-                except RuntimeError as error:
-                    logger.info("开局全速指令被暂停/前台互锁撤销: %s", error)
                 setattr(bot, "_opening_autopilot_attempted", True)
                 opening_configured = (
                     configure_opening_autopilot(bot)
@@ -3113,6 +3111,34 @@ def friendly_centroid_normalized(image, geometry):
         return None
 
 
+def verify_opening_engine(bot, image, should_stop=None):
+    """Verify FULL on a fresh, live HUD before placing the first waypoint."""
+    read = getattr(bot.vision, "read_engine_order", None)
+    if not callable(read):  # Legacy/observation-only adapters.
+        return image
+    corrected = False
+    for attempt in range(4):
+        if operation_paused(bot) or (should_stop and should_stop()):
+            return None
+        if classify_battle_continuity_screen(bot, image) != ScreenState.BATTLE:
+            return None
+        order = read(image)
+        if order == 4 or (order in (-1, 0, 1, 2, 3) and not corrected):
+            hp = bot.vision.read_health_fraction(image, getattr(getattr(bot, "distance_reader", None), "backend", None))
+            if hp is None or not 0 < hp <= 1 or operation_paused(bot):
+                return None
+            if order == 4:
+                return image
+            bot.gamepad.reassert_full_speed()
+            corrected = True
+            logger.info("开局车钟回读为 %s，补发一次 FULL，确认后才开地图", order)
+        if attempt < 3:
+            time.sleep(.25)
+            image = bot.vision.grab(bot.hwnd)
+    logger.warning("开局未能确认 FULL；不点击原生航点")
+    return None
+
+
 def configure_opening_autopilot(
     bot: BattleBot,
     *,
@@ -3136,6 +3162,10 @@ def configure_opening_autopilot(
         return False
     if operation_paused(bot):
         return defer_setup()
+    if getattr(bot, "opening_autopilot_active", False) is True:
+        # This call did not configure a new route or spend another attempt.
+        # Leave the existing ownership flag intact.
+        return False
     if not normalize_tactical_map_overlay(bot):
         return defer_setup()
     try:
@@ -3195,6 +3225,9 @@ def configure_opening_autopilot(
                 setattr(bot, "_opening_autopilot_attempted", False)
                 logger.warning("尚未确认正式开战，保留自动航行机会并重新识别")
                 return False
+        image = verify_opening_engine(bot, image, should_stop)
+        if image is None:
+            return defer_setup() if operation_paused(bot) else False
         height, width = image.shape[:2]
         player_normalized = None
         # A far-side target is meaningful only relative to the live white

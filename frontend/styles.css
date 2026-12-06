@@ -276,3 +276,38 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
   color:var(--ink,#22303a);font:10px/1.5 Consolas;cursor:default}
 .float-log-close{position:absolute;right:2px;top:0;width:22px;height:20px;border:0;background:transparent;
   color:var(--muted);font-size:13px;cursor:pointer;z-index:2}
+
+/* The chart has its own palette even in the light console theme. */
+#routeVisual:not(.has-live-minimap){
+  background-color:#14262d;
+  background-image:linear-gradient(90deg,#8cacb329 1px,transparent 1px),linear-gradient(#8cacb329 1px,transparent 1px);
+  background-size:10% 10%;
+}
+#mapIslands{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#mapIslands polygon{fill:#84786b;stroke:#cfbd94;stroke-width:1.25;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+#routeVisual .radar-zone{color:#f1f5ef;text-shadow:0 1px 3px #061316;border:1.5px solid #b9ccbf;background:#b4cfca16}
+#routeVisual .radar-zone.hostile{border-color:#ff8672;background:#df645526}
+#routeVisual .radar-zone.friendly{border-color:#7eddb2;background:#4cba8824}
+#routeVisual .radar-zone.provisional{border-style:dashed;opacity:.72;background:transparent}
+#routeVisual .ship-marker{color:#f5f8f9;filter:drop-shadow(0 1px 2px #07191d)}
+#routeVisual .ship-marker::before{background-color:#f5f8f9}
+.prep-report.quiet #prepDetail::after{animation:none!important;content:""}
+@media(prefers-reduced-motion:reduce){.prep-report #prepDetail::after{animation:none!important;content:"…"}}
+
+/* 恢复浅色战术图：白底、灰色山体（覆盖 chart 深色配色） */
+#routeVisual:not(.has-live-minimap){
+  background-color:#f4f6f7!important;
+  background-image:
+    linear-gradient(90deg,#c9ced1 1px,transparent 1px),
+    linear-gradient(#c9ced1 1px,transparent 1px)!important;
+  background-size:10% 10%!important;
+}
+#mapIslands polygon{fill:#b9bfc1!important;stroke:#6f777b!important;stroke-width:1!important}
+#routeVisual .radar-zone{
+  color:#3f444a!important;text-shadow:none!important;
+  border:1.5px solid #8a9296!important;background:#ffffff66!important;
+}
+#routeVisual .radar-zone.hostile{border-color:#c1453b!important;background:#c1453b1f!important;color:#8f2a22!important}
+#routeVisual .radar-zone.friendly{border-color:#3f9e73!important;background:#3f9e731f!important;color:#256449!important}
+#routeVisual .ship-marker{color:#111315!important;filter:none!important}
+#routeVisual .ship-marker::before{background-color:#111315!important}

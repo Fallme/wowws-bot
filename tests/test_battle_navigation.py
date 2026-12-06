@@ -390,6 +390,7 @@ def test_unconfirmed_point_layer_is_not_used_as_a_navigation_target():
                     distance_reader=FixtureDistanceReader())
     first = bot.analyze()
     assert first.capture_zones
+    assert all(not z["confirmed"] for z in first.capture_zones)
     assert bot.route_planner.zone is None
     assert first.navigation_source in {"unknown", "minimap_center"}
 
@@ -453,7 +454,8 @@ def test_locked_static_map_keeps_player_and_enemy_layers_live_each_frame():
 
         @staticmethod
         def find_capture_zones(_minimap, player=None):
-            raise AssertionError("静态点位锁定后不得重新识别")
+            # A temporarily empty rescan may not erase the confirmed A.
+            return []
 
     vision = DynamicLayerVision(image)
     bot = BattleBot(

@@ -11,7 +11,7 @@
     <link rel="icon" href="/favicon.ico?v=20261105_1" sizes="any" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261105_1" />
     <link rel="manifest" href="/manifest.webmanifest?v=20261105_1" />
-    <link rel="stylesheet" href="/styles.css?v=20261205_i" />
+    <link rel="stylesheet" href="/styles.css?v=20261206_b" />
     <link rel="stylesheet" href="/custom_ship.css?v=20260927_2" />
     <link rel="stylesheet" href="/themes/base.css?v=20261101_1" />
     <script>
@@ -173,7 +173,7 @@
               <div class="route-visual" id="routeVisual">
                 <div class="route-ring ring-one"></div><div class="route-ring ring-two"></div>
                 <svg class="radar-trail" id="mapTrail" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" hidden><polyline id="mapTrailLine" points=""/></svg>
-                <div class="radar-island-layer" id="mapIslands"></div>
+                <svg class="radar-island-layer" id="mapIslands" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"></svg>
                 <div class="radar-zone-layer" id="mapZones"></div>
                 <div class="radar-contact-layer" id="mapContacts"></div>
                 <div class="map-track" id="routeLine"></div>
@@ -202,6 +202,7 @@
             </div>
           </div>
           <div class="log-pane" aria-label="实时日志"><div class="log-pane-heading"><span>实时日志</span><div><small id="screenshotUsage">截图统计中</small><button id="floatLogBtn" type="button">日志浮窗</button><button id="clearScreenshotsBtn" type="button">清理截图</button></div></div>
+            <div id="prepReport" class="prep-report" role="status" hidden><i aria-hidden="true"></i><span id="prepDetail"></span><small id="prepAge"></small></div>
             <pre id="logOutput">[SYSTEM] 控制台已就绪</pre></div>
 
         </article>
@@ -220,6 +221,7 @@
         </article>
       </section>
     </main>
-    <div class="toast" id="toast" role="status"></div><script src="/update-panel.js?v=20261101_1" defer></script><script src="/theme-switcher.js?v=20261029_2" defer></script><script src="/preparation.js?v=20261205_1" defer></script><script src="/app.js?v=20261205_j" defer></script>
+    <script src="/minimap.js?v=20261206_chart" defer></script>
+    <div class="toast" id="toast" role="status"></div><script src="/update-panel.js?v=20261101_1" defer></script><script src="/theme-switcher.js?v=20261029_2" defer></script><script src="/preparation.js?v=20261205_1" defer></script><script src="/app.js?v=20261206_chart" defer></script>
   </body>
 </html>

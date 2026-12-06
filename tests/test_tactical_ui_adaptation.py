@@ -177,6 +177,9 @@ def test_static_m_samples_are_five_new_captures_with_real_frame_guard():
     vision.find_player_pose_on_minimap = lambda _image: PlayerPose((50, 100), (1, 0))
     vision.read_battle_clock_seconds = None
     vision.read_autopilot_enabled_text = None
+    # This test exercises the five-frame M capture, not the engine gate.
+    vision.read_engine_order = lambda _image: 4
+    vision.read_health_fraction = lambda *_args, **_kwargs: 1.0
     bot = SimpleNamespace(
         hwnd=1, vision=vision, intervention=None,
         gamepad=SimpleNamespace(toggle_tactical_map=lambda: None),

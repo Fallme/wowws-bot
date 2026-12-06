@@ -413,8 +413,12 @@ class Vision:
         if circles is None:
             return []
         zones = []
+        hsv = cv2.cvtColor(minimap, cv2.COLOR_BGR2HSV)
+        angles = np.arange(72) * (2 * np.pi / 72)
         for raw_x, raw_y, radius in circles[0]:
-            if radius < scale * .060:
+            # Perspective/zoom and Hough rounding can make a genuine cap
+            # smaller than 6% (e.g. the centre B ring at 39 / 672).
+            if radius < scale * .050:
                 continue
             center = (int(round(raw_x)), int(round(raw_y)))
             if not (scale*.035 < center[0] < width-scale*.035 and scale*.035 < center[1] < height-scale*.035):
@@ -429,12 +433,11 @@ class Vision:
             # point has a bright neutral or team-coloured circumference; the
             # ring-ink vote rejects yellow range rings and wake arcs before a
             # nearby digit is mistaken for an A/B/C marker.
-            angles = np.arange(72) * (2 * np.pi / 72)
             band = max(2, round(scale * .006))
             radii = radius + np.arange(-band, band + 1)[:, None]
             xs = np.clip(np.rint(center[0] + radii * np.cos(angles)), 0, width - 1).astype(int)
             ys = np.clip(np.rint(center[1] + radii * np.sin(angles)), 0, height - 1).astype(int)
-            ring = cv2.cvtColor(minimap, cv2.COLOR_BGR2HSV)[ys, xs]
+            ring = hsv[ys, xs]
             neutral_ink = (ring[:, :, 2] >= 145) & (ring[:, :, 1] <= 90)
             team_ink = (
                 (ring[:, :, 2] >= 120) & (ring[:, :, 1] >= 100)

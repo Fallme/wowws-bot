@@ -137,5 +137,5 @@ class SecondaryCourse:
                     self.checked_at = now
                     self.side = side
                     self.gear = throttle
-                    return SecondaryLeg(point,side,angle,bearing,.25 if cap else throttle,phase)
+                    return SecondaryLeg(point,side,angle,bearing,.5 if cap else throttle,phase)
         return None
