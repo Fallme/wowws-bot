@@ -18,7 +18,7 @@ let land,mask,ship,trail,playing=false,gear=1,locked=0,last=0,trailTime=0,status
 let selected=false,drag=null,goal=null,placing=false,auto=false;
 const enemies=[];
 const secondaryRange=10000;
-let placingEnemies=false,activeEnemy=null,removedEnemies=0;
+let placingEnemies=false,activeEnemy=null,removedEnemies=0,killDuration=60;
 function placeMode(on){
  placingEnemies=on;el('placeEnemy').setAttribute('aria-pressed',String(on));
  canvas.style.cursor=on?'crosshair':'';
@@ -29,6 +29,26 @@ function clearEnemies(){
 }
 el('placeEnemy').onclick=()=>{placeMode(!placingEnemies);canvas.focus();draw()};
 el('clearEnemies').onclick=()=>{clearEnemies();draw()};
+el('killDuration').onchange=()=>{killDuration=Number(el('killDuration').value)||60;draw()};
+el('randomEnemies').onclick=()=>{deployRandomEnemies(20);draw()};
+function deployRandomEnemies(count=20){
+ placeMode(false);
+ enemies.length=0;removedEnemies=0;
+ const placed=[];
+ for(let k=0;k<count;k++){
+  for(let attempt=0;attempt<200;attempt++){
+   const x=(.04+Math.random()*.92)*span,y=(.04+Math.random()*.92)*span;
+   if(Math.hypot(x-ship.x,y-ship.y)<3000)continue;
+   if(blocked(x,y)||!reachableWater(x,y))continue;
+   placed.push({x,y,h:Math.random()*Math.PI*2,seconds:0,duration:killDuration,
+    id:removedEnemies+enemies.length+placed.length+1});
+   break;
+  }
+ }
+ enemies.push(...placed);
+ activeEnemy=null;goal=null;navGoal=null;navPath=null;
+ status=placed.length?'已随机部署 '+placed.length+' 艘敌舰':'未找到可部署水域';
+}
 function distanceTo(e){return Math.hypot(ship.x-e.x,ship.y-e.y)}
 function approachEnemy(){
  // Pick a reachable point inside the range circle, leaving room for the hull.
@@ -514,7 +534,7 @@ canvas.onpointerdown=e=>{
   const rect=canvas.getBoundingClientRect(),cam=camera();
   const x=cam.left+(e.clientX-rect.left)*cam.view/rect.width,y=cam.top+(e.clientY-rect.top)*cam.view/rect.height;
   if(blocked(x,y))status='敌舰只能放在水域';
-  else{enemies.push({x,y,seconds:0,duration:[10,30,60][Math.floor(Math.random()*3)],id:removedEnemies+enemies.length+1});status=''}
+  else{enemies.push({x,y,seconds:0,duration:killDuration,id:removedEnemies+enemies.length+1});status=''}
   draw();return;
  }
  const hit=Math.hypot(e.clientX-marker.left-marker.width/2,e.clientY-marker.top-marker.height/2)<=Math.max(36,marker.width,marker.height);
@@ -574,7 +594,7 @@ function draw(){
   ctx.restore();
  }
  el('enemyInfo').textContent=(placingEnemies?'点击水域连续布置 · ':'')+(enemies.length||removedEnemies?
-  '剩余 '+enemies.length+' · 已清除 '+removedEnemies+(activeEnemy?' · #'+activeEnemy.id+' 距离 '+(distanceTo(activeEnemy)/1000).toFixed(1)+' km':''):'副炮范围 10 km，半速绕行，连续接触 10 / 30 / 60 秒');
+  '剩余 '+enemies.length+' · 已清除 '+removedEnemies+(activeEnemy?' · #'+activeEnemy.id+' 距离 '+(distanceTo(activeEnemy)/1000).toFixed(1)+' km · 接触 '+activeEnemy.seconds.toFixed(0)+'/'+activeEnemy.duration+' s':''):'副炮范围 10 km，半速绕行，连续接触 '+killDuration+' 秒即可清除');
  if(goal){
   ctx.save();ctx.setLineDash([10/factor,8/factor]);ctx.strokeStyle='#c9772b';ctx.lineWidth=2.5/factor;
   ctx.beginPath();ctx.moveTo(ship.x,ship.y);ctx.lineTo(goal.x,goal.y);ctx.stroke();ctx.setLineDash([]);
@@ -644,7 +664,7 @@ function createEnemies(count=20){
    const x=(.06+Math.random()*.88)*span,y=(.06+Math.random()*.88)*span;
    const away=Math.hypot(x-spawnPoint.x,y-spawnPoint.y);
    if(away<5000||away>12000||!reachableWater(x,y)||blocked(x,y))continue;
-   list.push({x,y,h:Math.random()*Math.PI*2});
+   list.push({x,y,h:Math.random()*Math.PI*2,seconds:0,duration:killDuration});
    break;
   }
  }
