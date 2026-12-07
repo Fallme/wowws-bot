@@ -23,7 +23,7 @@ el('maps').value=Object.keys(helmMaps).find(id=>helmMaps[id].name.includes('Rio'
 let land,mask,ship,trail,playing=false,gear=1,locked=0,last=0,trailTime=0,status='',simClock=0;
 let selected=false,drag=null,goal=null,userGoal=null,placing=false,auto=false,autoPausedByClear=false;
 const groundings=[];
-let recoveryUntil=0,recoveryAttempts=0,lastGroundingAt=-999;
+let recoveryUntil=0,recoveryMinUntil=0,recoveryAttempts=0,lastGroundingAt=-999;
 const enemies=[];
 let placingEnemies=false,activeEnemy=null,removedEnemies=0;
 const KILL_DURATIONS=[30,60,90,120];
@@ -585,6 +585,32 @@ function groundingRecord(){
   trail:trail.slice(-10).map(p=>[+(p.x/span).toFixed(3),+(p.y/span).toFixed(3)]),
  };
 }
+function bestOpenClearance(){
+ let best=0;
+ for(let k=0;k<24;k++){
+  const clearance=corridorClearance(ship.x,ship.y,k*Math.PI/12,[500,900,1400]);
+  if(clearance>best)best=clearance;
+ }
+ return best;
+}
+function resumeDirectionClearance(){
+ const target=goal||(activeEnemy?{x:activeEnemy.x,y:activeEnemy.y}:null);
+ if(!target)return bestOpenClearance();
+ const heading=Math.atan2(target.y-ship.y,target.x-ship.x);
+ return corridorClearance(ship.x,ship.y,heading,[500,900,1400]);
+}
+function groundRecoverySeconds(){
+ const shore=(groundings[groundings.length-1]||{}).nearestShoreM||400;
+ // Back far enough to clear the bow plus a turning margin, at the simulator's
+ // astern speed. Never shorter than 10 s.
+ const astern=Math.abs(orders[0])*params.speed*.514444;
+ return clamp((shore+200)/Math.max(1,astern),10,90);
+}
+function finishGroundingRecovery(){
+ recoveryUntil=0;recoveryMinUntil=0;gear=1;
+ navGoal=null;navPath=null;resetAutoMemory();
+ status='倒船脱困完成，继续自动';
+}
 function advance(dt){
  const recovering=auto&&recoveryUntil>simClock;
  if(auto&&!recovering){
@@ -607,8 +633,12 @@ function advance(dt){
   if(simClock-lastGroundingAt>30)recoveryAttempts=0;
   lastGroundingAt=simClock;
   if(auto&&!training&&recoveryAttempts<3){
-   recoveryAttempts++;recoveryUntil=simClock+4;gear=0;locked=0;
-   status='触岸，倒船脱困中（记录 #'+groundings.length+'）';
+   recoveryAttempts++;
+   const seconds=groundRecoverySeconds();
+   recoveryMinUntil=simClock+Math.min(10,seconds);
+   recoveryUntil=simClock+seconds;
+   gear=0;locked=0;
+   status='触岸，倒船脱困中（约 '+Math.round(seconds)+' 秒，记录 #'+groundings.length+'）';
    navGoal=null;navPath=null;motionGoal=null;motionOrders=[];
    return;
   }
@@ -616,10 +646,23 @@ function advance(dt){
  }
  Object.assign(ship,next);if(Math.abs(ship.v)>1)status='';
  simClock+=dt;
- if(recovering&&simClock>=recoveryUntil){
-  recoveryUntil=0;recoveryAttempts=0;gear=1;
-  navGoal=null;navPath=null;resetAutoMemory();
-  status='倒船脱困完成，继续自动';
+ if(recovering){
+  if(simClock>=recoveryMinUntil&&resumeDirectionClearance()>=900){
+   finishGroundingRecovery();
+  }else if(simClock>=recoveryUntil){
+   if(recoveryAttempts<3){
+    recoveryAttempts++;
+    const seconds=groundRecoverySeconds();
+    recoveryMinUntil=simClock+Math.min(10,seconds);
+    recoveryUntil=simClock+seconds;
+    status='净空仍不足，继续倒船脱困（第 '+recoveryAttempts+' 次，约 '+Math.round(seconds)+' 秒）';
+   }else{
+    recoveryUntil=0;recoveryMinUntil=0;gear=1;auto=false;
+    status='触岸，多次倒船仍未脱困，已停止自动驾驶';
+    el('autoDrive').setAttribute('aria-pressed','false');
+    pause();
+   }
+  }
  }
  if(!training&&enemies.length)tickEnemies(dt);
  trailTime+=dt;if(trailTime>=2){trail.push({x,y});trailTime=0}
