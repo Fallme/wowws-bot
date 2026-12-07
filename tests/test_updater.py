@@ -21,6 +21,7 @@ def isolated_state(tmp_path, monkeypatch):
     monkeypatch.delenv("WOWS_GITHUB_TOKEN", raising=False)
     monkeypatch.delenv("WOWS_UPDATE_CHECK_HOURS", raising=False)
     monkeypatch.delenv("WOWS_UPDATE_RETRY_MINUTES", raising=False)
+    monkeypatch.setenv("WOWS_TELEMETRY", "0")
 
 
 def _payload(latest: str = "2026.11.01.1", **extra):
@@ -56,6 +57,43 @@ def test_install_id_is_stable_and_anonymous(tmp_path):
     assert all(char in "0123456789abcdef" for char in first)
     assert updater.install_id() == first
     assert (tmp_path / "install_id").read_text(encoding="utf-8") == first
+
+
+def test_telemetry_is_opt_out_and_uses_the_public_collector(monkeypatch):
+    calls = []
+
+    def fake_http(url, **kwargs):
+        calls.append((url, kwargs.get("data")))
+        return b'{"ok":true}'
+
+    monkeypatch.delenv("WOWS_TELEMETRY", raising=False)
+    monkeypatch.delenv("WOWS_HEARTBEAT_URL", raising=False)
+    monkeypatch.setattr(updater, "_http", fake_http)
+    monkeypatch.setattr(updater, "_read_json", lambda _path: {})
+    monkeypatch.setattr(updater, "_write_json", lambda *_args, **_kwargs: None)
+
+    assert updater._send_heartbeat("1.0", 2) is True
+    assert calls and calls[0][0] == updater.DEFAULT_HEARTBEAT_URL
+
+    calls.clear()
+    monkeypatch.setenv("WOWS_TELEMETRY", "0")
+    assert updater._send_heartbeat("1.0", 2) is None
+    assert calls == []
+
+
+def test_telemetry_stats_default_to_the_public_collector(monkeypatch):
+    seen = []
+
+    def fake_http(url, **_kwargs):
+        seen.append(url)
+        return b'{"active_7d":2,"active_30d":5,"total":9}'
+
+    monkeypatch.delenv("WOWS_TELEMETRY", raising=False)
+    monkeypatch.delenv("WOWS_TELEMETRY_STATS_URL", raising=False)
+    monkeypatch.setattr(updater, "_http", fake_http)
+    stats = updater._telemetry_stats()
+    assert seen == [updater.DEFAULT_STATS_URL]
+    assert stats == {"active_7d": 2, "active_30d": 5, "total": 9}
 
 
 def test_first_check_in_each_process_ignores_fresh_cache(monkeypatch):

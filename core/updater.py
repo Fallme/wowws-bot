@@ -25,6 +25,8 @@ VERSION_PATH = BASE_DIR / "VERSION"
 STATUS_PATH = DATA_DIR / "update_status.json"
 INSTALL_ID_PATH = DATA_DIR / "install_id"
 HEARTBEAT_STAMP_PATH = DATA_DIR / "heartbeat.json"
+DEFAULT_HEARTBEAT_URL = "https://aimemo.online/wows-telemetry/heartbeat"
+DEFAULT_STATS_URL = "https://aimemo.online/wows-telemetry/stats"
 DEFAULT_REPO = "Fallme/wowws-bot"
 USER_AGENT = "wowws-bot-updater/1.0"
 
@@ -221,8 +223,17 @@ def _github_traffic() -> dict[str, Any]:
     return result
 
 
+def _telemetry_enabled() -> bool:
+    return os.environ.get("WOWS_TELEMETRY", "1").strip().lower() not in {
+        "0", "false", "no", "off",
+    }
+
+
 def _telemetry_stats() -> dict[str, Any]:
-    url = os.environ.get("WOWS_TELEMETRY_STATS_URL", "").strip()
+    if not _telemetry_enabled():
+        return {}
+    url = (os.environ.get("WOWS_TELEMETRY_STATS_URL", "").strip()
+           or DEFAULT_STATS_URL)
     if not url:
         return {}
     try:
@@ -241,7 +252,10 @@ def _telemetry_stats() -> dict[str, Any]:
 
 
 def _send_heartbeat(version: str, count: int | None = None) -> bool | None:
-    url = os.environ.get("WOWS_HEARTBEAT_URL", "").strip()
+    if not _telemetry_enabled():
+        return None
+    url = (os.environ.get("WOWS_HEARTBEAT_URL", "").strip()
+           or DEFAULT_HEARTBEAT_URL)
     if not url:
         return None
     interval = float(os.environ.get("WOWS_HEARTBEAT_HOURS", "12"))
