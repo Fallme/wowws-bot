@@ -295,8 +295,10 @@ function planMotion(margin=70){
     if(t+2>duration){
      const cost=node.cost+t,angle=Math.atan2(goal.y-q.y,goal.x-q.x);
      const error=Math.abs(Math.atan2(Math.sin(angle-q.h),Math.cos(angle-q.h)));
+     const [cx,cy]=navCell(q.x,q.y),clear=navClear?navClear[cy*NAV+cx]:99;
+     const wallPenalty=clear>=6?0:(6-clear)*8;
      push({pose:q,parent:node,order:{u,notch,duration:t,end:q},cost,
-      score:cost+1.8*(.2*remaining+.8*waterDistance(q)+error*params.radius*.55)/(params.speed*.514444)});
+      score:cost+wallPenalty+1.8*(.2*remaining+.8*waterDistance(q)+error*params.radius*.55)/(params.speed*.514444)});
     }
    }
   }
@@ -372,7 +374,7 @@ function autoStep(){
  if(goalDist<500&&gear>2)gear=2;
 }
 const NAV=128;
-let navGrid=null,navReachable=null,navPath=null,navGoal=null,spawnPoint=null;
+let navGrid=null,navReachable=null,navPath=null,navGoal=null,navClear=null,spawnPoint=null;
 function navCell(x,y){return [clamp(Math.floor(x/span*NAV),0,NAV-1),clamp(Math.floor(y/span*NAV),0,NAV-1)]}
 function buildNavGrid(){
  navGrid=new Uint8Array(NAV*NAV);
@@ -390,6 +392,25 @@ function buildNavGrid(){
    }
   }
   navGrid=dilated;
+ }
+ // Distance (in cells) from every walkable cell to the nearest blocked cell
+ // or map edge. A* multiplies its step cost by this clearance so it prefers
+ // open water instead of equal-length shortcuts through narrow island gaps.
+ navClear=new Int16Array(NAV*NAV).fill(-1);
+ const clearQueue=[];
+ for(let y=0;y<NAV;y++)for(let x=0;x<NAV;x++){
+  const id=y*NAV+x;
+  if(navGrid[id]||x===0||y===0||x===NAV-1||y===NAV-1){navClear[id]=0;clearQueue.push(id)}
+ }
+ for(let head=0;head<clearQueue.length;head++){
+  const id=clearQueue[head],x=id%NAV,y=(id/NAV)|0;
+  for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){
+   const nx=x+dx,ny=y+dy;
+   if(nx<0||ny<0||nx>=NAV||ny>=NAV)continue;
+   const nid=ny*NAV+nx;
+   if(navClear[nid]>=0)continue;
+   navClear[nid]=navClear[id]+1;clearQueue.push(nid);
+  }
  }
  navReachable=new Uint8Array(NAV*NAV);
  const origin=(typeof training!=='undefined'&&training)?spawnPoint:(ship||spawnPoint);
@@ -478,7 +499,9 @@ function findPath(start,goal){
    const nid=ny*NAV+nx;
    if(navGrid[nid]||closed[nid])continue;
    if(dx&&dy&&(navGrid[y*NAV+nx]||navGrid[ny*NAV+x]))continue;
-   const tentative=gScore[id]+(dx&&dy?Math.SQRT2:1);
+   const clear=navClear?navClear[nid]:99;
+   const penalty=clear>=6?1:1+(6-clear)*.55;
+   const tentative=gScore[id]+(dx&&dy?Math.SQRT2:1)*penalty;
    if(tentative<gScore[nid]){gScore[nid]=tentative;came[nid]=id;push(nid,tentative+heuristic(nid))}
   }
  }
@@ -509,7 +532,7 @@ function advance(dt){
  Object.assign(ship,next);if(Math.abs(ship.v)>1)status='';
  simClock+=dt;
  if(!training&&enemies.length)tickEnemies(dt);
- trailTime+=dt;if(trailTime>=2){trail.push({x,y});if(trail.length>2400)trail.shift();trailTime=0}
+ trailTime+=dt;if(trailTime>=2){trail.push({x,y});trailTime=0}
 }
 function camera(){
  const view=span/Number(el('zoom').value);
