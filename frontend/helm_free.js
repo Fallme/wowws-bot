@@ -296,7 +296,7 @@ function planMotion(margin=70){
      const cost=node.cost+t,angle=Math.atan2(goal.y-q.y,goal.x-q.x);
      const error=Math.abs(Math.atan2(Math.sin(angle-q.h),Math.cos(angle-q.h)));
      const [cx,cy]=navCell(q.x,q.y),clear=navClear?navClear[cy*NAV+cx]:99;
-     const wallPenalty=clear>=6?0:(6-clear)*8;
+     const wallPenalty=clear>=2?0:5;
      push({pose:q,parent:node,order:{u,notch,duration:t,end:q},cost,
       score:cost+wallPenalty+1.8*(.2*remaining+.8*waterDistance(q)+error*params.radius*.55)/(params.speed*.514444)});
     }
@@ -367,13 +367,13 @@ function autoStep(){
   avoidSide=bestClear>=3500?0:(bestDeg>0?1:bestDeg<0?-1:avoidSide);
   locked=clamp(bearingError(best)*2.2-ship.w*10,-1,1);
   const error=Math.abs(bearingError(best))*180/Math.PI;
-  gear=bestClear<650?1:bestClear<1100?2:bestClear<1900?3
+  gear=bestClear<1100?2:bestClear<1900?3
    :(error>=30?3:error>=15?4:5);
  }
  if(goalDist<800&&gear>3)gear=3;
  if(goalDist<500&&gear>2)gear=2;
 }
-const NAV=128;
+const NAV=256;
 let navGrid=null,navReachable=null,navPath=null,navGoal=null,navClear=null,spawnPoint=null;
 function navCell(x,y){return [clamp(Math.floor(x/span*NAV),0,NAV-1),clamp(Math.floor(y/span*NAV),0,NAV-1)]}
 function buildNavGrid(){
@@ -381,18 +381,10 @@ function buildNavGrid(){
  for(let y=0;y<NAV;y++)for(let x=0;x<NAV;x++){
   navGrid[y*NAV+x]=collision((x+.5)*span/NAV,(y+.5)*span/NAV,0)?1:0;
  }
- // Dilate blocked cells so A* avoids gaps the 500x300 m hull cannot turn in.
- const dilated=LEGACY_AVOIDANCE?navGrid:new Uint8Array(NAV*NAV);
- if(!LEGACY_AVOIDANCE){
-  for(let y=0;y<NAV;y++)for(let x=0;x<NAV;x++){
-   if(!navGrid[y*NAV+x])continue;
-   for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
-    const nx=x+dx,ny=y+dy;
-    if(nx>=0&&ny>=0&&nx<NAV&&ny<NAV)dilated[ny*NAV+nx]=1;
-   }
-  }
-  navGrid=dilated;
- }
+ // The collision footprint is already 500x300 m and corner cutting is barred
+ // below; a full-cell dilation on the finer 256 grid closed hull-width
+ // straits that are actually passable, so it is left out.
+ navReachable=new Uint8Array(NAV*NAV);
  // Distance (in cells) from every walkable cell to the nearest blocked cell
  // or map edge. A* multiplies its step cost by this clearance so it prefers
  // open water instead of equal-length shortcuts through narrow island gaps.
@@ -500,7 +492,7 @@ function findPath(start,goal){
    if(navGrid[nid]||closed[nid])continue;
    if(dx&&dy&&(navGrid[y*NAV+nx]||navGrid[ny*NAV+x]))continue;
    const clear=navClear?navClear[nid]:99;
-   const penalty=clear>=6?1:1+(6-clear)*.55;
+   const penalty=clear>=3?1:clear>=2?1.15:1.8;
    const tentative=gScore[id]+(dx&&dy?Math.SQRT2:1)*penalty;
    if(tentative<gScore[nid]){gScore[nid]=tentative;came[nid]=id;push(nid,tentative+heuristic(nid))}
   }
