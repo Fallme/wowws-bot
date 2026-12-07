@@ -85,12 +85,17 @@ def test_daily_usage_starts_and_updates_are_aggregated(collector):
         {"install_id": "e" * 32, "event": "usage", "seconds": 600},
         {"install_id": "e" * 32, "event": "usage", "seconds": 300},
         {"install_id": "e" * 32, "event": "update"},
+        {"install_id": "e" * 32, "event": "round_ok"},
+        {"install_id": "e" * 32, "event": "round_ok"},
+        {"install_id": "e" * 32, "event": "round_fail"},
     ):
         post(collector, payload)
     result = stats(collector)
     assert result["usage_seconds"] == 900
     assert result["starts"] == 1
     assert result["updates"] == 1
+    assert result["rounds_ok"] == 2
+    assert result["rounds_fail"] == 1
     assert result["today_active"] == 1
 
     with urllib.request.urlopen(collector + "/dashboard-data", timeout=3) as response:
@@ -100,6 +105,7 @@ def test_daily_usage_starts_and_updates_are_aggregated(collector):
     assert today["users"] == 1
     assert today["seconds"] == 900
     assert today["starts"] == 1 and today["updates"] == 1
+    assert today["rounds_ok"] == 2 and today["rounds_fail"] == 1
 
 
 def test_invalid_install_id_is_rejected_without_storing(collector):

@@ -28,6 +28,7 @@ from core.input import configured_input_backend
 from core.feedback import SafetyFault
 from core.frame_guard import CaptureFault
 from core.blockage_diagnostics import BlockageTrace
+from core import telemetry
 from core.overlay_hints import escape_close_hint, login_ad_escape_hint, port_subpage_title
 from core.launcher import launch_game, last_launch_client
 from core.results import BattleRewards, ResultRewardReader
@@ -435,6 +436,7 @@ def count_settled_battle_for_plan(
 
 def finalize_round_diagnostics(bot, round_number: int, *, outcome="unknown"):
     """Seal the matching frames/events/log and prune older round evidence."""
+    telemetry.send("round_ok")
     # A confirmed closure ends any setup deferred earlier in this match.
     # Otherwise its remaining budget could leak into the next loading phase.
     setattr(bot, "_opening_autopilot_retry_pending", False)
@@ -6640,6 +6642,8 @@ def run():
         return 0
     except ShipSelectionError as error:
         logger.error("自定义舰船选择失败: %s", error)
+        if round_in_progress and not plan_completed:
+            telemetry.send("round_fail")
         frame_monitor.note_event(bot.vision, "ship_selection_failed", str(error))
         reporter.update(
             "failed",
@@ -6652,6 +6656,8 @@ def run():
         return 2
     except (SafetyFault, CaptureFault) as error:
         logger.error("安全熔断: %s", error)
+        if round_in_progress and not plan_completed:
+            telemetry.send("round_fail")
         reporter.update(
             "failed",
             "安全熔断，所有控制已释放",
@@ -6664,6 +6670,8 @@ def run():
         return 2
     except Exception as error:
         logger.exception("运行失败")
+        if round_in_progress and not plan_completed:
+            telemetry.send("round_fail")
         reporter.update(
             "failed",
             "运行发生错误",

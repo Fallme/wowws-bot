@@ -9,6 +9,11 @@ def _no_frame_monitor(monkeypatch):
     monkeypatch.setenv("WOWS_FRAME_MONITOR", "0")
 
 @pytest.fixture(autouse=True)
+def _no_telemetry(monkeypatch):
+    """Unit tests must never send usage pulses or round counts."""
+    monkeypatch.setenv("WOWS_TELEMETRY", "0")
+
+@pytest.fixture(autouse=True)
 def _three_map_attempts(monkeypatch):
     """Tests pin the historic three M-map attempts; production uses six."""
     import main

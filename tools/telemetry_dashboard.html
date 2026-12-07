@@ -60,7 +60,7 @@ footer{margin-top:26px;color:var(--muted);font-size:12px}
 <section class="panel">
   <h2>最近 7 天</h2>
   <table>
-    <thead><tr><th>日期</th><th>活跃用户</th><th>使用时长</th><th>启动次数</th><th>更新检查</th></tr></thead>
+    <thead><tr><th>日期</th><th>活跃用户</th><th>使用时长</th><th>正常局数</th><th>异常局数</th><th>启动</th><th>更新检查</th></tr></thead>
     <tbody id="table"></tbody>
   </table>
 </section>
@@ -127,6 +127,8 @@ async function load() {
       card('7 天活跃', fmtInt(data.active_7d), '人'),
       card('30 天活跃', fmtInt(data.active_30d), '人'),
       card('累计使用时长', fmtHours(data.usage_seconds), '小时'),
+      card('正常局数', fmtInt(data.rounds_ok), '局'),
+      card('异常局数', fmtInt(data.rounds_fail), '局'),
       card('启动次数', fmtInt(data.starts), '次'),
       card('更新检查', fmtInt(data.updates), '次'),
     ].join('');
@@ -134,8 +136,8 @@ async function load() {
     document.getElementById('timeChart').innerHTML = chart(data.series, 'seconds', '#2f8f6b', value => `${fmtHours(value)} 小时`, 'line');
     const recent = data.series.slice(-7).reverse();
     document.getElementById('table').innerHTML = recent.map(item =>
-      `<tr><td>${item.day}</td><td>${item.users}</td><td>${fmtHours(item.seconds)} 小时</td><td>${item.starts}</td><td>${item.updates}</td></tr>`
-    ).join('') || '<tr><td colspan="5">暂无数据</td></tr>';
+      `<tr><td>${item.day}</td><td>${item.users}</td><td>${fmtHours(item.seconds)} 小时</td><td>${item.rounds_ok}</td><td>${item.rounds_fail}</td><td>${item.starts}</td><td>${item.updates}</td></tr>`
+    ).join('') || '<tr><td colspan="7">暂无数据</td></tr>';
     document.getElementById('footer').textContent =
       `统计时区 UTC+8 · 生成于 ${new Date(data.generated_at * 1000).toLocaleString('zh-CN')} · 每 60 秒自动刷新`;
   } catch (err) {

@@ -54,9 +54,17 @@ class Store:
                 seconds REAL NOT NULL DEFAULT 0,
                 starts INTEGER NOT NULL DEFAULT 0,
                 updates INTEGER NOT NULL DEFAULT 0,
+                rounds_ok INTEGER NOT NULL DEFAULT 0,
+                rounds_fail INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(day, user_hash)
             )"""
         )
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(daily)")}
+        for column in ("rounds_ok", "rounds_fail"):
+            if column not in columns:
+                self.db.execute(
+                    f"ALTER TABLE daily ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
+                )
         self.db.commit()
 
     @staticmethod
@@ -79,7 +87,7 @@ class Store:
         if not INSTALL_ID.fullmatch(install_id):
             raise ValueError("invalid install_id")
         event = str(payload.get("event") or "usage").lower()
-        if event not in {"start", "usage", "update", "pulse"}:
+        if event not in {"start", "usage", "update", "pulse", "round_ok", "round_fail"}:
             event = "usage"
         try:
             seconds = max(0.0, min(float(payload.get("seconds") or 0), 3600.0))
@@ -95,15 +103,19 @@ class Store:
                 (user_hash, now, now),
             )
             self.db.execute(
-                """INSERT INTO daily(day, user_hash, seconds, starts, updates)
-                   VALUES(?,?,?,?,?)
+                """INSERT INTO daily(day, user_hash, seconds, starts, updates, rounds_ok, rounds_fail)
+                   VALUES(?,?,?,?,?,?,?)
                    ON CONFLICT(day, user_hash) DO UPDATE SET
                      seconds=daily.seconds+excluded.seconds,
                      starts=daily.starts+excluded.starts,
-                     updates=daily.updates+excluded.updates""",
+                     updates=daily.updates+excluded.updates,
+                     rounds_ok=daily.rounds_ok+excluded.rounds_ok,
+                     rounds_fail=daily.rounds_fail+excluded.rounds_fail""",
                 (day, user_hash, seconds,
                  1 if event == "start" else 0,
-                 1 if event == "update" else 0),
+                 1 if event == "update" else 0,
+                 1 if event == "round_ok" else 0,
+                 1 if event == "round_fail" else 0),
             )
             self.db.commit()
             total = self.db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
@@ -122,9 +134,10 @@ class Store:
             today_users = self.db.execute(
                 "SELECT COUNT(*) FROM daily WHERE day = ?", (today,)
             ).fetchone()[0]
-            seconds, starts, updates = self.db.execute(
+            seconds, starts, updates, rounds_ok, rounds_fail = self.db.execute(
                 """SELECT COALESCE(SUM(seconds),0), COALESCE(SUM(starts),0),
-                          COALESCE(SUM(updates),0) FROM daily"""
+                          COALESCE(SUM(updates),0), COALESCE(SUM(rounds_ok),0),
+                          COALESCE(SUM(rounds_fail),0) FROM daily"""
             ).fetchone()
         return {
             "active_7d": int(active7),
@@ -134,6 +147,8 @@ class Store:
             "usage_seconds": int(seconds),
             "starts": int(starts),
             "updates": int(updates),
+            "rounds_ok": int(rounds_ok),
+            "rounds_fail": int(rounds_fail),
             "generated_at": int(now),
         }
 
@@ -144,7 +159,8 @@ class Store:
         with self.lock:
             rows = self.db.execute(
                 """SELECT day, COUNT(*), COALESCE(SUM(seconds),0),
-                          COALESCE(SUM(starts),0), COALESCE(SUM(updates),0)
+                          COALESCE(SUM(starts),0), COALESCE(SUM(updates),0),
+                          COALESCE(SUM(rounds_ok),0), COALESCE(SUM(rounds_fail),0)
                    FROM daily WHERE day >= ? GROUP BY day""",
                 (start,),
             ).fetchall()
@@ -152,13 +168,16 @@ class Store:
         series = []
         for offset in range(days):
             day = (today - timedelta(days=days - 1 - offset)).isoformat()
-            users, seconds, starts, updates = by_day.get(day, (0, 0, 0, 0))
+            users, seconds, starts, updates, rounds_ok, rounds_fail = by_day.get(
+                day, (0, 0, 0, 0, 0, 0))
             series.append({
                 "day": day,
                 "users": int(users),
                 "seconds": int(seconds),
                 "starts": int(starts),
                 "updates": int(updates),
+                "rounds_ok": int(rounds_ok),
+                "rounds_fail": int(rounds_fail),
             })
         return {**summary, "days": days, "series": series}
 
