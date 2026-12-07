@@ -58,7 +58,7 @@ def test_confirmed_closure_gives_next_match_three_fresh_attempts(
                                 loading_already_seen=True)
     assert len(state.clicks) == 3
     assert [backend for backend, *_ in state.clicks] == ["physical", "message", "message"]
-    assert state.actions.count("M_open") == 3
+    assert state.actions.count("M_open") == 1
     assert bot._tactical_map_attempts_used == 3
 
 

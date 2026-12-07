@@ -18,3 +18,4 @@ def _three_map_attempts(monkeypatch):
     """Tests pin the historic three M-map attempts; production uses six."""
     import main
     monkeypatch.setattr(main, "TACTICAL_MAP_MAX_ATTEMPTS", 3)
+    monkeypatch.setattr(main, "OPENING_AUTOPILOT_CLICK_LIMIT", 3)

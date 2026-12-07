@@ -837,6 +837,9 @@ def ensure_capture_foreground(bot) -> bool:
 # Each M-map attempt may click a nudged cell; six tries cover a clicked
 # spot the game silently ignored without turning this into a click storm.
 TACTICAL_MAP_MAX_ATTEMPTS = 6
+# The map stays open and is clicked repeatedly for about one minute before
+# giving up; the game may accept a point only after several tries.
+OPENING_AUTOPILOT_CLICK_LIMIT = 30
 
 LOADING_START_RESCUE_DELAY = 60.0
 LOADING_START_RESCUE_ATTEMPTS = 1
@@ -3081,11 +3084,16 @@ def _tactical_map_evidence(bot: BattleBot, image):
             return ""
 
     right = read(image[:, int(width * .72):])
-    if any(text in right for text in (
+    phrases = [text for text in (
         "自动驾驶控制", "离开战术地图模式", "设置自动航行",
         "快速消息", "双击", "发送快速指令",
-    )):
+    ) if text in right]
+    if phrases:
         evidence.add("help_panel")
+    if len(phrases) >= 2:
+        # Several phrases from the right help panel are enough on their own;
+        # no need to spend five full OCR frames proving the map is open.
+        evidence.add("help_panel_strong")
     bottom = read(image[int(height * .90):, :])
     if sum(char.isdigit() for char in bottom) >= 6:
         evidence.add("bottom_numbers")
@@ -3401,15 +3409,16 @@ def configure_opening_autopilot(
         previous = getattr(bot, "_opening_autopilot_pending_target", None)
         tried_targets = [previous] if attempts_used and previous is not None else []
 
-        for route_attempt in range(attempts_used, TACTICAL_MAP_MAX_ATTEMPTS):
+        deadline = time.monotonic() + 60.0
+        for route_attempt in range(attempts_used, OPENING_AUTOPILOT_CLICK_LIMIT):
             attempt_number = route_attempt + 1
+            if time.monotonic() >= deadline:
+                logger.info("一分钟落点窗口已到；停止继续点击")
+                break
             if should_stop is not None and should_stop():
                 logger.info("终止请求已到达，取消剩余自动航行尝试")
                 return False
             if operation_paused(bot):
-                return defer_setup()
-            if route_attempt and not normalize_tactical_map_overlay(bot):
-                logger.warning("第 %s/%s 次自动驾驶重试前无法安全关闭 M 图", attempt_number, TACTICAL_MAP_MAX_ATTEMPTS)
                 return defer_setup()
             if intervention is not None and intervention.poll(bot.gamepad):
                 mark_pause = getattr(bot, "mark_manual_pause", None)
@@ -3426,22 +3435,24 @@ def configure_opening_autopilot(
             # Keep the cursor off the map edges: a tooltip parked over the
             # tactical map can hide the grid lines used to measure it.
             center_game_cursor(bot.hwnd)
-            toggle_map()
-            acknowledge_automation_input(bot)
-            # An accepted first M starts this battle's bounded three-attempt
-            # sequence. Rejected keyboard dispatch raises before this flag.
-            setattr(bot, "_tactical_map_attempted_this_battle", True)
-            setattr(bot, "_opening_autopilot_budget_active", True)
-            setattr(bot, "_tactical_map_left_open", True)
-            setattr(bot, "_tactical_map_attempts_used", attempt_number)
-            # Invalidate the previous battle's coastlines as soon as this
-            # battle starts sampling M. Grid measurement can fail for all
-            # three attempts; it must not preserve the old map through the
-            # loading-to-HUD handoff and stop fallback driving in open water.
-            if not static_capture_started and begin_static_capture is not None:
-                begin_static_capture()
-                static_capture_started = True
-            time.sleep(0.90)
+            if route_attempt == attempts_used:
+                if not getattr(bot, "_tactical_map_left_open", False):
+                    toggle_map()
+                    acknowledge_automation_input(bot)
+                # An accepted first M starts this battle's bounded click
+                # sequence. The map stays open until a route is confirmed or
+                # the one-minute search gives up.
+                setattr(bot, "_tactical_map_attempted_this_battle", True)
+                setattr(bot, "_opening_autopilot_budget_active", True)
+                setattr(bot, "_tactical_map_left_open", True)
+                # Invalidate the previous battle's coastlines as soon as this
+                # battle starts sampling M. Grid measurement can fail for all
+                # attempts; it must not preserve the old map through the
+                # loading-to-HUD handoff and stop fallback driving in open water.
+                if not static_capture_started and begin_static_capture is not None:
+                    begin_static_capture()
+                    static_capture_started = True
+                time.sleep(0.90)
             # A zoomed tactical map shows only part of the grid, so its lines
             # cannot be fitted and a normalized click would be wrong. Park the
             # cursor in the middle (also dismissing edge tooltips) and zoom all
@@ -3454,9 +3465,12 @@ def configure_opening_autopilot(
                 center_game_cursor(bot.hwnd)
                 time.sleep(0.40)
 
-            tactical_static_frames = []
+            if route_attempt == attempts_used:
+                tactical_static_frames = []
             open_confirmations = 0
-            for sample_index in range(5):
+            help_open = False
+            sample_count = 5 if route_attempt == attempts_used else 0
+            for sample_index in range(sample_count):
                 if should_stop is not None and should_stop():
                     return False
                 if operation_paused(bot):
@@ -3464,7 +3478,16 @@ def configure_opening_autopilot(
                 # M is static while the route is being configured. grab still
                 # captures a new frame; allow equal pixels across samples.
                 tactical_frame = bot.vision.grab(bot.hwnd, allow_stale=True)
-                if tactical_map_is_open(bot, tactical_frame):
+                frame_evidence = _tactical_map_evidence(bot, tactical_frame)
+                if "help_panel" in frame_evidence:
+                    # "按下 M 来离开战术地图模式" is decisive on its own.
+                    help_open = True
+                if frame_evidence:
+                    if ("grid" in frame_evidence or "help_panel" in frame_evidence
+                            or len(frame_evidence) >= 2):
+                        open_confirmations += 1
+                elif tactical_map_is_open(bot, tactical_frame):
+                    # Test/custom adapters may provide their own open check.
                     open_confirmations += 1
                 elif (
                     getattr(bot.vision, "_has_loading_start_action", None)
@@ -3484,9 +3507,13 @@ def configure_opening_autopilot(
                     )
                     return False
                 tactical_static_frames.append(tactical_frame)
+                # The help text proves the map is open; two OCR samples are
+                # enough, no need to burn five frames on a slow CPU backend.
+                if help_open and sample_index >= 1:
+                    break
                 if sample_index < 4:
                     time.sleep(0.12)
-            if open_confirmations < 2:
+            if route_attempt == attempts_used and open_confirmations < 2 and not help_open:
                 _save_navigation_debug(
                     bot,
                     f"tactical_open_unconfirmed_{attempt_number}",
@@ -3756,19 +3783,44 @@ def configure_opening_autopilot(
                 continue
 
             tried_targets.append(normalized_target)
+            setattr(bot, "_tactical_map_attempts_used", attempt_number)
             setattr(bot, "_opening_autopilot_pending_target", normalized_target)
             setattr(bot, "_native_intermediate", normalized_target if intermediate else None)
 
-            time.sleep(0.35)
+            # Keep the map open: the game sometimes accepts only a later
+            # click. Check the lower-left autopilot indicator on fresh frames
+            # while the map stays open, then close it once on success.
+            time.sleep(1.0)
+            confirmation_frame = bot.vision.grab(bot.hwnd, allow_stale=True)
+            green_hint = getattr(bot.vision, "is_autopilot_enabled", None)
+            confirmed = autopilot_reader is None or backend is None
+            if not confirmed:
+                confirmed = bool(
+                    autopilot_reader(confirmation_frame, backend)
+                    or (callable(green_hint) and green_hint(confirmation_frame))
+                )
+            if not confirmed:
+                prefer_message_click = True
+                setattr(bot, "_tactical_map_prefer_message_click", True)
+                _save_navigation_debug(
+                    bot, f"autopilot_unconfirmed_{attempt_number}",
+                    confirmation_frame,
+                )
+                logger.info(
+                    "第 %s 次点击后尚未观察到左下角“自动驾驶启用”；"
+                    "M 图保持打开继续尝试", attempt_number,
+                )
+                continue
+
             toggle_map()
             acknowledge_automation_input(bot)
             time.sleep(0.65)
             verification = bot.vision.grab(bot.hwnd, allow_stale=True)
             if tactical_map_is_open(bot, verification):
                 setattr(bot, "_tactical_map_left_open", True)
-                logger.warning("第 %s/%s 次 M 图关闭未生效；安全收尾后重试", attempt_number, TACTICAL_MAP_MAX_ATTEMPTS)
-                continue
-            setattr(bot, "_tactical_map_left_open", False)
+                logger.warning("自动驾驶已启用，但 M 图关闭未生效；交由收尾流程处理")
+            else:
+                setattr(bot, "_tactical_map_left_open", False)
             if (
                 classify_battle_continuity_screen(bot, verification)
                 != ScreenState.BATTLE
@@ -3781,45 +3833,6 @@ def configure_opening_autopilot(
                     static_complete = (
                         bool(static_sampler(tactical_frame)) or static_complete
                     )
-
-            # In production, each click succeeds only when the game's exact
-            # lower-left green status confirms it. Test adapters without the
-            # OCR reader retain compatibility with the public enable hook.
-            confirmed = autopilot_reader is None or backend is None
-            confirmation_frame = verification
-            if not confirmed:
-                prefer_message_click = True
-                setattr(bot, "_tactical_map_prefer_message_click", True)
-                green_hint = getattr(bot.vision, "is_autopilot_enabled", None)
-                for confirmation_attempt in range(10):
-                    if should_stop is not None and should_stop():
-                        return False
-                    if operation_paused(bot):
-                        return defer_setup()
-                    if (autopilot_reader(confirmation_frame, backend)
-                            or (callable(green_hint) and green_hint(confirmation_frame))):
-                        confirmed = True
-                        break
-                    if confirmation_attempt < 9:
-                        # The green HUD text can render a couple of seconds
-                        # after the click; a short window produced 5 pointless
-                        # map re-opens per match.
-                        time.sleep(0.35)
-                        confirmation_frame = bot.vision.grab(
-                            bot.hwnd,
-                            allow_stale=True,
-                        )
-            if not confirmed:
-                _save_navigation_debug(
-                    bot,
-                    f"autopilot_unconfirmed_{attempt_number}",
-                    confirmation_frame,
-                )
-                logger.warning(
-                    "第 %s/3 次未确认“自动驾驶启用”；更换航点偏移重试",
-                    attempt_number,
-                )
-                continue
 
             if static_sampler is not None and not static_complete:
                 logger.warning("M 大地图静态层未完整确认；缺失项使用小地图多帧兜底")
@@ -3843,11 +3856,27 @@ def configure_opening_autopilot(
             return True
 
         if not normalize_tactical_map_overlay(bot):
-            logger.warning("三次自动驾驶均失败且 M 图尚未安全收尾")
+            logger.warning("一分钟内未确认自动驾驶且 M 图尚未安全收尾")
             return defer_setup()
+        final_frame = bot.vision.grab(bot.hwnd, allow_stale=True)
+        if autopilot_reader is not None and backend is not None:
+            green_hint = getattr(bot.vision, "is_autopilot_enabled", None)
+            if (autopilot_reader(final_frame, backend)
+                    or (callable(green_hint) and green_hint(final_frame))):
+                if tried_targets:
+                    try:
+                        enable("出生点镜像航点（关闭地图后确认）",
+                               target_normalized=tried_targets[-1])
+                    except TypeError:
+                        enable("出生点镜像航点（关闭地图后确认）")
+                bot._native_autopilot_confirmed = True
+                logger.info("[SYSTEM] 战术地图自动航行成功: 关闭 M 图后确认自动驾驶已启用")
+                return True
         setattr(bot, "_tactical_map_attempted_this_battle", True)
         frame_monitor.note_event(bot.vision, "autopilot_setup_failed")
-        logger.warning("自动驾驶三次尝试均未确认成功；切换 A/D 驾驶兜底")
+        logger.warning(
+            "一分钟内未观察到左下角“自动驾驶启用”；关闭 M 图，切换 A/D 驾驶兜底"
+        )
         return False
     except Exception as error:
         logger.exception("设置战术地图自动航行失败")

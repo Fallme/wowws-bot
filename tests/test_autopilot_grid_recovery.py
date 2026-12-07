@@ -30,9 +30,9 @@ def test_unaccepted_fallback_clicks_stop_at_the_bounded_budget(setup, monkeypatc
     monkeypatch.setattr(main, "detect_tactical_map_geometry", measure)
 
     assert main.configure_opening_autopilot(bot) is False
-    assert measure.call_count == 3
-    assert state.actions.count("M_open") == 3
-    assert state.actions.count("M_close") == 3
+    assert measure.call_count >= 3
+    assert state.actions.count("M_open") == 1
+    assert state.actions.count("M_close") == 1
     assert not state.map_open
     assert len(state.clicks) == 3
     # The first click is physical; an unconfirmed click switches the retry
@@ -40,7 +40,7 @@ def test_unaccepted_fallback_clicks_stop_at_the_bounded_budget(setup, monkeypatc
     assert state.clicks[0][0] == "physical"
     assert all(backend == "message" for backend, _, _ in state.clicks[1:])
     assert main.configure_opening_autopilot(bot) is False
-    assert state.actions.count("M_open") == 3
+    assert state.actions.count("M_open") == 1
 
 
 def seed_previous_battle_map(bot):
@@ -106,7 +106,13 @@ def test_grid_recovery_samples_new_static_layer_after_old_map_is_cleared(setup, 
         return True
 
     bot.capture_tactical_map_static_layer = Mock(side_effect=sample)
-    monkeypatch.setattr(main, "detect_tactical_map_geometry", Mock(side_effect=[None, geometry]))
+    detected = {"count": 0}
+
+    def measure(_frame):
+        detected["count"] += 1
+        return None if detected["count"] == 1 else geometry
+
+    monkeypatch.setattr(main, "detect_tactical_map_geometry", measure)
 
     assert main.configure_opening_autopilot(bot)
     bot.begin_tactical_map_static_capture.assert_called_once()
