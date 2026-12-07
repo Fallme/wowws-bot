@@ -21,7 +21,7 @@ for(const [key,name,value,min,max] of [
 for(const [id,m] of Object.entries(helmMaps))el('maps').add(new Option(m.name,id));
 el('maps').value=Object.keys(helmMaps).find(id=>helmMaps[id].name.includes('Rio'))||el('maps').value;
 let land,mask,ship,trail,playing=false,gear=1,locked=0,last=0,trailTime=0,status='',simClock=0;
-let selected=false,drag=null,goal=null,userGoal=null,placing=false,auto=false;
+let selected=false,drag=null,goal=null,userGoal=null,placing=false,auto=false,autoPausedByClear=false;
 const enemies=[];
 let placingEnemies=false,activeEnemy=null,removedEnemies=0;
 const KILL_DURATIONS=[30,60,90,120];
@@ -36,6 +36,18 @@ function clearEnemies(){
   else{goal=null;navGoal=null;navPath=null;auto=false;gear=1;locked=0;el('autoDrive').setAttribute('aria-pressed','false')}
  }
  enemies.length=0;activeEnemy=null;removedEnemies=0;placeMode(false);
+}
+function enemyAddedRefresh(){
+ if(userGoal)return; // goal first; contacts are handled after arrival
+ activeEnemy=null;goal=null;navGoal=null;navPath=null;resetAutoMemory();
+ if(auto){
+  ensurePlaying();
+  status='已补充敌舰，重新索敌';
+ }else if(autoPausedByClear){
+  autoPausedByClear=false;auto=true;
+  el('autoDrive').setAttribute('aria-pressed','true');
+  ensurePlaying();status='补充敌舰，恢复自动驾驶';
+ }
 }
 el('placeEnemy').onclick=()=>{placeMode(!placingEnemies);canvas.focus();draw()};
 el('clearEnemies').onclick=()=>{clearEnemies();draw()};
@@ -55,8 +67,9 @@ function deployRandomEnemies(count=20){
   }
  }
  enemies.push(...placed);
- activeEnemy=null;goal=userGoal||null;navGoal=null;navPath=null;
- status=placed.length?'已随机部署 '+placed.length+' 艘敌舰'+(userGoal?'（先前往终点）':''):'未找到可部署水域';
+ if(userGoal){activeEnemy=null;goal=userGoal;navGoal=null;navPath=null}
+ else enemyAddedRefresh();
+ status=placed.length?'已随机部署 '+placed.length+' 艘敌舰'+(userGoal?'（先前往终点）':auto?'，已重新索敌':''):'未找到可部署水域';
 }
 function distanceTo(e){return Math.hypot(ship.x-e.x,ship.y-e.y)}
 function approachEnemy(){
@@ -130,7 +143,7 @@ function tickEnemies(dt){
  }
  if(!enemies.length&&auto){
   if(userGoal){goal=userGoal;navGoal=null;navPath=null;activeEnemy=null;status='模拟敌舰已全部清除，继续前往终点'}
-  else{auto=false;gear=1;locked=0;status='模拟敌舰已全部清除';el('autoDrive').setAttribute('aria-pressed','false')}
+  else{auto=false;autoPausedByClear=true;gear=1;locked=0;status='模拟敌舰已全部清除';el('autoDrive').setAttribute('aria-pressed','false')}
  }
 }
 function blocked(x,y){
@@ -158,7 +171,7 @@ function reset(){
  if(!spawn)throw Error('没有可用水域起点');
  ship={...spawn,h:0,v:0,r:0,w:0};trail=[spawn];gear=1;locked=0;trailTime=0;status='';simClock=0;
 spawnPoint={x:spawn.x,y:spawn.y};navGrid=null;navPath=null;navGoal=null;
-goal=null;userGoal=null;enemies.length=0;placing=false;auto=false;resetAutoMemory();el('autoDrive').setAttribute('aria-pressed','false');
+goal=null;userGoal=null;enemies.length=0;placing=false;auto=false;autoPausedByClear=false;resetAutoMemory();el('autoDrive').setAttribute('aria-pressed','false');
  el('info').textContent=map.name+' · 客户端固定岸线 '+map.build;
  pause();draw()
 }
@@ -582,7 +595,7 @@ canvas.onpointerdown=e=>{
   const x=cam.left+(e.clientX-rect.left)*cam.view/rect.width,y=cam.top+(e.clientY-rect.top)*cam.view/rect.height;
   if(blocked(x,y))status='敌舰只能放在水域';
   else if(Math.hypot(x-spawnPoint.x,y-spawnPoint.y)<=secondaryRange)status='敌舰不能放在出生位置副炮范围内';
-  else{enemies.push({x,y,seconds:0,duration:randomKillDuration(),id:removedEnemies+enemies.length+1});status=''}
+  else{enemies.push({x,y,seconds:0,duration:randomKillDuration(),id:removedEnemies+enemies.length+1});enemyAddedRefresh()}
   draw();return;
  }
  const hit=Math.hypot(e.clientX-marker.left-marker.width/2,e.clientY-marker.top-marker.height/2)<=Math.max(36,marker.width,marker.height);
@@ -685,7 +698,7 @@ window.addEventListener('blur',()=>{if(!training)pause()});document.addEventList
 el('maps').onchange=reset;el('zoom').onchange=()=>{draw();canvas.focus()};el('rate').onchange=()=>canvas.focus();el('reset').onclick=reset;el('play').onclick=toggle;
 el('autoDrive').onclick=()=>{
  if(!goal&&!enemies.length){status='请先放置终点或模拟敌舰';draw();return}
- auto=!auto;el('autoDrive').setAttribute('aria-pressed',String(auto));
+ auto=!auto;autoPausedByClear=false;el('autoDrive').setAttribute('aria-pressed',String(auto));
  if(auto){status='自动驾驶中';ensurePlaying()}else{locked=0;status='已切回手动'}
  draw();canvas.focus();
 };
