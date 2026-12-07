@@ -94,3 +94,25 @@ def test_native_half_uses_hud_not_cached_gear_and_never_repeats_s_on_stale_order
         bot._execute_rules(analysis(),t)
     assert backend.actual_notch == 2 and bot._native_slow and bot.opening_autopilot_active
     assert backend.events == [("tap","s"), ("tap","s")]
+
+
+def test_unreadable_speed_still_reverses_off_the_coast():
+    from tests.test_contact_trajectory_regression import native_bot, analysis
+    bot, backend = native_bot()
+    frame = analysis(coast_checked=True, bow_near_shore=True, stern_water=True,
+                     island_avoidance_rudder=0., speed_knots=None)
+    bot.opening_autopilot_active = False
+    for now in (40., 42., 45., 48., 50., 53.):
+        bot._guard_coast(frame, now)
+    # A missing speed read must not hold the ship at STOP forever.
+    assert backend.actual_notch == -1
+
+
+def test_secondary_slowdown_works_without_a_target_bearing():
+    from strategy.secondary_movement import SecondaryMovementController, SecondaryMovementInput
+    policy = SecondaryMovementController(pursue_enemies=True)
+    command = policy.plan(SecondaryMovementInput(
+        elapsed=60., health=1., visible_target=True, minimap_distance_km=8.,
+        minimap_target_bearing=None, confirmed_cap=True, inside_capture_point=False,
+    ))
+    assert command.throttle == .5

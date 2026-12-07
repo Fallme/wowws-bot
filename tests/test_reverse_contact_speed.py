@@ -45,7 +45,8 @@ def test_contact_speed_hysteresis_reset_and_missing_measurement():
 def test_bad_minimap_distance_or_viewport_ocr_does_not_enable_slowdown(distance):
     movement = SecondaryMovementController()
     assert movement.plan(contact(distance, target_distance_km=5)).throttle == 1
-    assert movement.plan(contact(5, minimap_target_bearing=None)).throttle == 1
+    # Range alone is enough to slow down; the bearing may be unreadable.
+    assert movement.plan(contact(5, minimap_target_bearing=None)).throttle == .5
 
 
 def test_emergency_evasion_retains_speed_priority():

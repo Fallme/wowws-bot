@@ -383,11 +383,13 @@ class SecondaryMovementController:
 
     def plan(self, state: SecondaryMovementInput) -> MovementCommand:
         distance = state.minimap_distance_km
+        # Range alone is enough to slow down: the bearing may be unreadable
+        # when the minimap grid is unknown, but a ship inside secondary range
+        # must still drop to half speed.
         reliable_contact = (
             distance is not None and math.isfinite(distance) and distance > 0
-            and state.minimap_target_bearing is not None
         )
-        if state.generic_fallback:
+        if state.generic_fallback and state.minimap_target_bearing is not None:
             reliable_contact = reliable_contact and fallback_contact_allowed(
                 state.minimap_target_bearing, state.map_center_bearing, state.map_center_distance_km,
                 crossed_center=state.crossed_center,

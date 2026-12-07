@@ -3134,7 +3134,12 @@ class BattleBot:
             guard = getattr(self, "_grounding_watchdog", None)
             if guard is None:
                 self._grounding_watchdog = guard = NativeRouteWatchdog()
-            if not guard.stalled(now, analysis.minimap_player_normalized, analysis.speed_knots,
+            # An unreadable speed must not disable grounding detection; the
+            # position anchor still rejects a ship that is actually moving.
+            speed = analysis.speed_knots
+            if speed is None and fresh and analysis.bow_near_shore:
+                speed = 0.0
+            if not guard.stalled(now, analysis.minimap_player_normalized, speed,
                                  cached=not (fresh and analysis.bow_near_shore),
                                  timeout=8., low_speed=1.5):
                 return False
@@ -3187,9 +3192,11 @@ class BattleBot:
                 self.island_route_planner.reset()
                 self.engagement_route_planner.reset()
                 return False
-        if (fresh and analysis.bow_near_shore and analysis.stern_water
-                and analysis.speed_knots is not None and abs(analysis.speed_knots) <= 2.
-                and now - self._shore_hold_since >= 2. and now >= self.stuck_recovery.cooldown_until):
+        held = now - self._shore_hold_since
+        slow = analysis.speed_knots is None or abs(analysis.speed_knots) <= 2.
+        if (analysis.stern_water and slow and held >= 2.
+                and now >= self.stuck_recovery.cooldown_until
+                and ((fresh and analysis.bow_near_shore) or held >= 8.)):
             self._shore_reverse = True
             self._apply_recovery(self.stuck_recovery.begin_reverse(
                 now, escape_rudder=analysis.island_avoidance_rudder, seconds=6.), now)
@@ -3374,6 +3381,8 @@ class BattleBot:
             position = analysis.minimap_player_normalized
             if not analysis.player_pose_cached and position is not None:
                 distance = analysis.minimap_distance_km
+                if distance is None and analysis.target_distance_km is not None:
+                    distance = analysis.target_distance_km
                 reach = float(self.ship.get("secondary", {}).get("range", 11.4))
                 contact = (
                     distance is not None and 0 < distance <= reach
@@ -3561,9 +3570,13 @@ class BattleBot:
                 health=analysis.health,
                 visible_target=bool(analysis.minimap_enemy_count),
                 target_offset_x=None,
-                target_distance_km=None,
+                target_distance_km=analysis.target_distance_km,
                 minimap_distance=analysis.minimap_distance,
-                minimap_distance_km=analysis.minimap_distance_km,
+                minimap_distance_km=(
+                    analysis.minimap_distance_km
+                    if analysis.minimap_distance_km is not None
+                    else analysis.target_distance_km
+                ),
                 minimap_target_bearing=(None if analysis.secondary_route_checked and not analysis.secondary_course
                                        else analysis.minimap_target_bearing),
                 secondary_course=analysis.secondary_course,
