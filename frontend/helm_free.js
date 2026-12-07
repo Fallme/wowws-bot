@@ -275,9 +275,11 @@ function planMotion(margin=70){
   const node=pop(),p=node.pose;
   const key=[Math.round(p.x/320),Math.round(p.y/320),Math.round(p.h*8/Math.PI)&15,Math.sign(p.v)].join(',');
   if(visited.has(key))continue;visited.add(key);
-  for(const notch of [5,0])for(const u of [0,-1,1,-.5,.5]){
+  // Forward-only: backing up to line up a turn was what produced repeated
+  // reverse manoeuvres in autopilot; the helm must plan ahead instead.
+  for(const u of [0,-1,1,-.5,.5]){
    let q=p;
-   const duration=notch===0?125:65;
+   const notch=5,duration=65;
    for(let t=2;t<=duration;t+=2){
     for(let sub=0;sub<4;sub++)q=integrateHull(q,u,notch,.5);
     // Leave room for integration error between the two-second forecast
