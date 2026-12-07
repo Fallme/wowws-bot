@@ -22,6 +22,8 @@ for(const [id,m] of Object.entries(helmMaps))el('maps').add(new Option(m.name,id
 el('maps').value=Object.keys(helmMaps).find(id=>helmMaps[id].name.includes('Rio'))||el('maps').value;
 let land,mask,ship,trail,playing=false,gear=1,locked=0,last=0,trailTime=0,status='',simClock=0;
 let selected=false,drag=null,goal=null,userGoal=null,placing=false,auto=false,autoPausedByClear=false;
+const groundings=[];
+let recoveryUntil=0,recoveryAttempts=0,lastGroundingAt=-999;
 const enemies=[];
 let placingEnemies=false,activeEnemy=null,removedEnemies=0;
 const KILL_DURATIONS=[30,60,90,120];
@@ -557,14 +559,68 @@ function pathWaypoint(){
 }
 function refreshRate(){el('rateOut').textContent=Number(el('rate').value)+'×'}
 refreshRate();el('rate').oninput=refreshRate;
+function groundingRecord(){
+ const blockedDirs=[];
+ for(let k=0;k<16;k++){
+  const angle=k*Math.PI/8;
+  if(blocked(ship.x+450*Math.cos(angle),ship.y+450*Math.sin(angle)))blockedDirs.push(k*22.5);
+ }
+ let nearestShoreM=null;
+ for(let d=100;d<=2000&&nearestShoreM===null;d+=100){
+  for(let k=0;k<16;k++){
+   const angle=k*Math.PI/8;
+   if(blocked(ship.x+d*Math.cos(angle),ship.y+d*Math.sin(angle))){nearestShoreM=d;break}
+  }
+ }
+ return {
+  at:+simClock.toFixed(1),wall:new Date().toISOString(),map:el('maps').value,
+  pos:[+(ship.x/span).toFixed(3),+(ship.y/span).toFixed(3)],
+  headingDeg:Math.round(((ship.h*180/Math.PI+90)%360+360)%360),
+  speedKn:+(ship.v/.514444).toFixed(1),gear,rudder:+ship.r.toFixed(2),
+  blockedDirs,nearestShoreM,
+  goalType:userGoal?'user':goal?'enemy-approach':'none',
+  goal:goal?[+(goal.x/span).toFixed(3),+(goal.y/span).toFixed(3)]:null,
+  activeEnemy:activeEnemy?activeEnemy.id:null,
+  enemyKm:activeEnemy?+(Math.hypot(ship.x-activeEnemy.x,ship.y-activeEnemy.y)/1000).toFixed(2):null,
+  trail:trail.slice(-10).map(p=>[+(p.x/span).toFixed(3),+(p.y/span).toFixed(3)]),
+ };
+}
 function advance(dt){
- if(auto)autoStep();
+ const recovering=auto&&recoveryUntil>simClock;
+ if(auto&&!recovering){
+  autoStep();
+  // Last-line shore guard: whatever branch produced the helm (enemy
+  // circling, motion plan, waypoint steering), never keep ¾/full speed with
+  // land inside the stopping distance.
+  const clear=corridorClearance(ship.x,ship.y,ship.h,[500,900,1400]);
+  if(clear<500)gear=Math.min(gear,2);
+  else if(clear<900)gear=Math.min(gear,3);
+ }
+ if(recovering){gear=0;locked=0}
  const u=keys.has('a')||keys.has('d')?Number(keys.has('d'))-Number(keys.has('a')):locked;
  const next=integrateHull(ship,u,gear,dt);
  const {x,y,h}=next;
- if(collision(x,y,h)){ship.v=ship.w=0;gear=1;status='触岸，请换向退出';pause();return}
+ if(collision(x,y,h)){
+  groundings.push(groundingRecord());
+  if(groundings.length>200)groundings.shift();
+  ship.v=ship.w=0;
+  if(simClock-lastGroundingAt>30)recoveryAttempts=0;
+  lastGroundingAt=simClock;
+  if(auto&&!training&&recoveryAttempts<3){
+   recoveryAttempts++;recoveryUntil=simClock+4;gear=0;locked=0;
+   status='触岸，倒船脱困中（记录 #'+groundings.length+'）';
+   navGoal=null;navPath=null;motionGoal=null;motionOrders=[];
+   return;
+  }
+  gear=1;status='触岸，请换向退出';pause();return;
+ }
  Object.assign(ship,next);if(Math.abs(ship.v)>1)status='';
  simClock+=dt;
+ if(recovering&&simClock>=recoveryUntil){
+  recoveryUntil=0;recoveryAttempts=0;gear=1;
+  navGoal=null;navPath=null;resetAutoMemory();
+  status='倒船脱困完成，继续自动';
+ }
  if(!training&&enemies.length)tickEnemies(dt);
  trailTime+=dt;if(trailTime>=2){trail.push({x,y});trailTime=0}
 }
@@ -654,7 +710,7 @@ function draw(){
   ctx.restore();
  }
  el('enemyInfo').textContent=(placingEnemies?'点击水域连续布置 · ':'')+(enemies.length||removedEnemies?
-  '剩余 '+enemies.length+' · 已清除 '+removedEnemies+(activeEnemy?' · #'+activeEnemy.id+' 距离 '+(distanceTo(activeEnemy)/1000).toFixed(1)+' km · 接触 '+activeEnemy.seconds.toFixed(0)+'/'+activeEnemy.duration+' s':''):'副炮范围 '+(secondaryRange/1000)+' km，半速绕行，每艘消灭时长随机 '+KILL_DURATIONS[0]+'–'+KILL_DURATIONS[KILL_DURATIONS.length-1]+' 秒');
+  '剩余 '+enemies.length+' · 已清除 '+removedEnemies+(activeEnemy?' · #'+activeEnemy.id+' 距离 '+(distanceTo(activeEnemy)/1000).toFixed(1)+' km · 接触 '+activeEnemy.seconds.toFixed(0)+'/'+activeEnemy.duration+' s':''):'副炮范围 '+(secondaryRange/1000)+' km，半速绕行，每艘消灭时长随机 '+KILL_DURATIONS[0]+'–'+KILL_DURATIONS[KILL_DURATIONS.length-1]+' 秒')+(groundings.length?' · 触岸记录 '+groundings.length:'');
  if(goal){
   ctx.save();ctx.setLineDash([10/factor,8/factor]);ctx.strokeStyle='#c9772b';ctx.lineWidth=2.5/factor;
   ctx.beginPath();ctx.moveTo(ship.x,ship.y);ctx.lineTo(goal.x,goal.y);ctx.stroke();ctx.setLineDash([]);
@@ -838,11 +894,11 @@ el('trainStart').onclick=startTraining;
 el('trainStop').onclick=()=>{trainAbort=true};
 el('trainClear').onclick=()=>{if(!training){trainStats=null;trainLog=[];el('trainStatus').textContent='未开始';el('trainProgress').value=0}};
 el('trainExport').onclick=()=>{
- if(!trainStats)return;
+ if(!trainStats&&!groundings.length)return;
  const payload={map:el('maps').value,mapName:(helmMaps[el('maps').value]||{}).name||'',
-  generatedAt:new Date().toISOString(),rounds:trainIndex,stats:{...trainStats},
+  generatedAt:new Date().toISOString(),rounds:trainIndex,stats:trainStats?{...trainStats}:null,
   collisions:trainLog.filter(item=>item.result==='collision').slice(-300),
-  episodes:trainLog.slice(-2000)};
+  episodes:trainLog.slice(-2000),groundings:groundings.slice(-200)};
  const blob=new Blob([JSON.stringify(payload)],{type:'application/json'});
  const url=URL.createObjectURL(blob),link=document.createElement('a');
  link.href=url;link.download='wows_trial_training_'+Date.now()+'.json';
