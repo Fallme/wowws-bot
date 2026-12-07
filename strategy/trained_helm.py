@@ -19,8 +19,9 @@ from pathfinding.core.grid import Grid
 from pathfinding.finder.a_star import AStarFinder
 
 GRID = 128
-CORRIDOR_DISTANCES_M = (400.0, 900.0, 1500.0, 2200.0, 3000.0)
+CORRIDOR_DISTANCES_M = (500.0, 900.0, 1400.0, 2000.0, 2700.0, 3500.0, 4200.0)
 CORRIDOR_SIDE_M = (-150.0, 0.0, 150.0)
+MAX_CLEARANCE_M = 4200.0
 HEADING_OFFSETS_DEG = (0, 5, -5, 10, -10, 15, -15, 20, -20, 26, -26, 32, -32,
                        40, -40, 50, -50, 65, -65, 80, -80, 100, -100, 120, -120)
 
@@ -80,6 +81,9 @@ class TrainedHelm:
             )
             if len(polygon) >= 3:
                 cv2.fillPoly(blocked, [polygon], 1)
+        # Dilate so A* does not route through gaps the 500x300 m hull cannot
+        # turn inside; the fine corridor check still handles the last km.
+        blocked = cv2.dilate(blocked, np.ones((3, 3), np.uint8), iterations=1)
         self._blocked = blocked
         self._signature = _polygon_signature(islands)
 
@@ -90,17 +94,17 @@ class TrainedHelm:
         cy = min(GRID - 1, max(0, int(y * GRID)))
         return bool(self._blocked[cy, cx])
 
-    def _corridor_score(self, x: float, y: float, heading: float) -> int:
-        score = 0
+    def _corridor_clearance(self, x: float, y: float, heading: float) -> float:
+        clearance = MAX_CLEARANCE_M
         for distance_m in CORRIDOR_DISTANCES_M:
             distance = distance_m / self.map_span_m
             for side_m in CORRIDOR_SIDE_M:
                 side = side_m / self.map_span_m
                 px = x + distance * math.cos(heading) - side * math.sin(heading)
                 py = y + distance * math.sin(heading) + side * math.cos(heading)
-                if not (0 <= px <= 1 and 0 <= py <= 1) or not self._cell_blocked(px, py):
-                    score += 1
-        return score
+                if not (0 <= px <= 1 and 0 <= py <= 1) or self._cell_blocked(px, py):
+                    clearance = min(clearance, distance_m)
+        return clearance
 
     def _segment_clear(self, start, end) -> bool:
         distance = math.dist(start, end)
@@ -207,31 +211,38 @@ class TrainedHelm:
         desired = math.atan2(waypoint[1] - position[1], waypoint[0] - position[0])
 
         best_heading = desired
-        best_score = -1
+        best_clearance = -1.0
         best_offset = 0.0
         for offset_deg in HEADING_OFFSETS_DEG:
             candidate = desired + math.radians(offset_deg)
-            score = self._corridor_score(position[0], position[1], candidate)
-            if self._avoid_side and offset_deg and math.copysign(1, offset_deg) != self._avoid_side:
-                score -= 0.5
-            if score > best_score or (score == best_score and abs(offset_deg) < abs(best_offset)):
-                best_score = score
+            clearance = self._corridor_clearance(position[0], position[1], candidate)
+            if (self._avoid_side and offset_deg
+                    and math.copysign(1, offset_deg) != self._avoid_side
+                    and clearance < MAX_CLEARANCE_M):
+                clearance -= 220.0
+            if (clearance > best_clearance
+                    or (clearance == best_clearance and abs(offset_deg) < abs(best_offset))):
+                best_clearance = clearance
                 best_heading = candidate
                 best_offset = offset_deg
-        self._avoid_side = 0 if best_score >= 15 else (1 if best_offset > 0 else -1 if best_offset < 0 else 0)
+        self._avoid_side = (0 if best_clearance >= MAX_CLEARANCE_M
+                            else 1 if best_offset > 0 else -1 if best_offset < 0 else self._avoid_side)
         error = (best_heading - bow + math.pi) % (2 * math.pi) - math.pi
         rudder = max(-1.0, min(1.0, error * 2.2))
-        if best_score < 8:
+        if best_clearance < 650:
             throttle = 0.25
-        elif best_score < 15:
+        elif best_clearance < 1100:
             throttle = 0.5
+        elif best_clearance < 1900:
+            throttle = 0.75
         else:
             error_deg = abs(math.degrees(error))
             throttle = 0.75 if error_deg >= 30 else 0.9 if error_deg >= 15 else 1.0
         if distance_to_goal < 0.02:
             throttle = min(throttle, 0.75)
         reason = (
-            f"训练航法：{'贴岛避让' if best_score < 15 else '沿航点前进'}，"
-            f"航向偏 {math.degrees(error):+.0f}°，距终点 {distance_to_goal * self.map_span_m / 1000:.1f} km"
+            f"训练航法：{'贴岛避让' if best_clearance < MAX_CLEARANCE_M else '沿航点前进'}，"
+            f"净空 {best_clearance:.0f} m，航向偏 {math.degrees(error):+.0f}°，"
+            f"距终点 {distance_to_goal * self.map_span_m / 1000:.1f} km"
         )
         return TrainedCommand(throttle, rudder, reason)

@@ -170,16 +170,16 @@ function syncTheme(){
 }
 syncTheme();
 if(parent!==window)new MutationObserver(syncTheme).observe(parent.document.documentElement,{attributes:true,attributeFilter:['data-theme']});
-function clearanceScore(x,y,h){
- let score=0;
- for(const d of [600,1200,2000,3000,4000]){
+function corridorClearance(x,y,h){
+ let clearance=4200;
+ for(const d of [500,900,1400,2000,2700,3500,4200]){
   for(const half of [0,-150,150]){
    const px=x+d*Math.cos(h)-half*Math.sin(h);
    const py=y+d*Math.sin(h)+half*Math.cos(h);
-   if(!collision(px,py,h))score+=1;
+   if(collision(px,py,h)&&d<clearance)clearance=d;
   }
  }
- return score;
+ return clearance;
 }
 function bearingError(target){
  let error=(target-ship.h+Math.PI)%(2*Math.PI);
@@ -304,19 +304,21 @@ function autoStep(){
   }
  }
  const desired=Math.atan2(waypoint.y-ship.y,waypoint.x-ship.x);
- let best=null,bestScore=-1;
- for(const deg of [0,5,-5,10,-10,15,-15,20,-20,26,-26,32,-32,40,-40,50,-50,65,-65,80,-80,100,-100,120,-120]){
+ let best=null,bestClear=-1,bestDeg=0;
+ for(const deg of [0,8,-8,16,-16,24,-24,34,-34,45,-45,58,-58,72,-72,90,-90,110,-110,135,-135]){
   const heading=desired+deg*Math.PI/180;
-  let score=clearanceScore(ship.x,ship.y,heading);
-  if(avoidSide&&deg&&Math.sign(deg)!==avoidSide&&score<15)score-=.5;
-  if(score>bestScore){bestScore=score;best=heading}
-  if(bestScore===15)break;
+  let clearance=corridorClearance(ship.x,ship.y,heading);
+  if(avoidSide&&deg&&Math.sign(deg)!==avoidSide&&clearance<3500)clearance-=220;
+  if(clearance>bestClear||(clearance===bestClear&&Math.abs(deg)<Math.abs(bestDeg))){
+   bestClear=clearance;best=heading;bestDeg=deg;
+  }
  }
- avoidSide=bestScore>=15?0:Math.sign(bearingError(best));
+ avoidSide=bestClear>=3500?0:(bestDeg>0?1:bestDeg<0?-1:avoidSide);
  locked=clamp(bearingError(best)*2.2-ship.w*10,-1,1);
  const error=Math.abs(bearingError(best))*180/Math.PI;
- gear=bestScore<8?1:bestScore<15?2
-  :(error>=30?2:error>=15?3:error>=6?4:5);
+ // Slow down while there is still room to turn, not at the last moment.
+ gear=bestClear<650?1:bestClear<1100?2:bestClear<1900?3
+  :(error>=30?3:error>=15?4:5);
  if(goalDist<800&&gear>3)gear=3;
  if(goalDist<500&&gear>2)gear=2;
 }
@@ -328,6 +330,16 @@ function buildNavGrid(){
  for(let y=0;y<NAV;y++)for(let x=0;x<NAV;x++){
   navGrid[y*NAV+x]=collision((x+.5)*span/NAV,(y+.5)*span/NAV,0)?1:0;
  }
+ // Dilate blocked cells so A* avoids gaps the 500x300 m hull cannot turn in.
+ const dilated=new Uint8Array(NAV*NAV);
+ for(let y=0;y<NAV;y++)for(let x=0;x<NAV;x++){
+  if(!navGrid[y*NAV+x])continue;
+  for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+   const nx=x+dx,ny=y+dy;
+   if(nx>=0&&ny>=0&&nx<NAV&&ny<NAV)dilated[ny*NAV+nx]=1;
+  }
+ }
+ navGrid=dilated;
  navReachable=new Uint8Array(NAV*NAV);
  const origin=(typeof training!=='undefined'&&training)?spawnPoint:(ship||spawnPoint);
  if(!origin)return;
