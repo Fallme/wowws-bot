@@ -1,5 +1,6 @@
 """Anonymous telemetry collector: dedupe, counts and validation."""
 import json
+import sqlite3
 import threading
 import time
 import urllib.error
@@ -57,7 +58,22 @@ def test_same_install_counts_once_and_recent_installs_are_active(collector):
     assert result["total"] == 2
     assert result["active_7d"] == 2
     assert result["active_30d"] == 2
-    assert result["git_events"] == 5
+    assert set(result) == {"active_7d", "active_30d", "total", "generated_at"}
+
+
+def test_only_a_salted_hash_is_stored(tmp_path):
+    database = tmp_path / "telemetry.db"
+    store = Store(database)
+    store.heartbeat({"install_id": "a" * 32, "version": "secret", "platform": "x"}, time.time())
+
+    raw = database.read_bytes()
+    assert b"a" * 32 not in raw
+    assert b"secret" not in raw
+    with sqlite3.connect(database) as db:
+        columns = [row[1] for row in db.execute("PRAGMA table_info(users)")]
+        rows = db.execute("SELECT * FROM users").fetchall()
+    assert columns == ["user_hash", "first_seen", "last_seen"]
+    assert len(rows) == 1
 
 
 def test_invalid_install_id_is_rejected_without_storing(collector):

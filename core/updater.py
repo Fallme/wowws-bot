@@ -8,7 +8,6 @@ import logging
 import os
 import re
 import sqlite3
-import sys
 import threading
 import time
 import urllib.error
@@ -242,7 +241,7 @@ def _telemetry_stats() -> dict[str, Any]:
         logger.debug("活跃统计读取失败: %s", error)
         return {}
     result = {}
-    for key in ("active_7d", "active_30d", "total", "git_events"):
+    for key in ("active_7d", "active_30d", "total"):
         try:
             if payload.get(key) is not None:
                 result[key] = int(payload[key])
@@ -265,12 +264,9 @@ def _send_heartbeat(version: str, count: int | None = None) -> bool | None:
         return bool(stamp.get("sent_at"))
     payload = json.dumps(
         {
+            # Only the random local id is transmitted. Version, platform and
+            # counters stay on the user's machine.
             "install_id": install_id(),
-            "version": version,
-            "platform": sys.platform,
-            "event": "update_check",
-            "git_events": count,
-            "sent_at": int(now),
         },
         ensure_ascii=False,
     ).encode("utf-8")
