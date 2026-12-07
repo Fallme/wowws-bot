@@ -297,8 +297,8 @@ class KeyboardController:
     def reverse_escape(self):
         """Explicit bounded-recovery input; ordinary navigation stays forward-only."""
         self._ensure_target_focus()
-        logger.info("[操作] 倒车脱困")
         if self._throttle_notch != self.FULL_ASTERN:
+            logger.info("[操作] 倒车脱困")
             self._resynchronize_rudder()
             for _ in range(self.MAX_NOTCH - self.FULL_ASTERN):
                 self.device.tap("s")

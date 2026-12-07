@@ -108,6 +108,20 @@ def test_unreadable_speed_still_reverses_off_the_coast():
     assert backend.actual_notch == -1
 
 
+def test_unconfirmed_stern_backs_off_instead_of_parking_for_the_rest_of_the_match():
+    bot, backend = native_bot()
+    frame = analysis(coast_checked=True, bow_near_shore=True, stern_water=False,
+                     island_avoidance_rudder=0., speed_knots=.7)
+    bot.opening_autopilot_active = False
+    for now in (40., 42., 45., 48., 50.):
+        bot._guard_coast(frame, now)
+    # The stern ray never confirms water, but a beached bow may not sit at
+    # STOP indefinitely: after 12 s the bot takes one short back-off.
+    bot._guard_coast(frame, 63.)
+    assert backend.actual_notch == -1
+    assert bot._shore_reverse_attempts == 1
+
+
 def test_secondary_slowdown_works_without_a_target_bearing():
     from strategy.secondary_movement import SecondaryMovementController, SecondaryMovementInput
     policy = SecondaryMovementController(pursue_enemies=True)

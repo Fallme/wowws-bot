@@ -503,6 +503,7 @@ class BattleBot:
         # cancels its own autopilot on manual throttle, so the waypoint is
         # re-set after the reverse instead of handing the helm to A/D.
         self._autopilot_reverse_until: float | None = None
+        self._autopilot_reverse_sent = False
         # Set on the first control frame after the M-map click.  The game can
         # spend several seconds spawning the ship and rendering its minimap;
         # low speed during that hand-off is not a native-route failure.
@@ -520,6 +521,7 @@ class BattleBot:
         self._native_slow = False
         self._shore_hold = self._shore_reverse = False
         self._shore_clear_frames = 0
+        self._shore_reverse_attempts = 0
         self._island_samples = deque(maxlen=5)
         self._island_avoidance_until = 0.0
         self._island_avoidance_rudder = 0.0
@@ -727,6 +729,7 @@ class BattleBot:
         self._autopilot_zero_speed_since = None
         self._autopilot_stall_since = None
         self._autopilot_reverse_until = None
+        self._autopilot_reverse_sent = False
         self._native_autopilot_started_at = None
         self._native_spawn_position = None
         self._native_slow = False
@@ -735,6 +738,7 @@ class BattleBot:
         self._island_samples.clear()
         self._shore_hold = self._shore_reverse = False
         self._shore_clear_frames = 0
+        self._shore_reverse_attempts = 0
         self._island_avoidance_until = 0.0
         self._island_avoidance_rudder = 0.0
         self._capture_zone = None
@@ -1193,7 +1197,9 @@ class BattleBot:
         self._autopilot_zero_speed_since = None
         self._autopilot_stall_since = None
         self._autopilot_reverse_until = None
+        self._autopilot_reverse_sent = False
         self._shore_hold = self._shore_reverse = False
+        self._shore_reverse_attempts = 0
         self._bow_near_streak = 0
         # Let the first control tick start the coastline grace clock with the
         # caller's own time base instead of mixing in the wall clock.
@@ -3212,17 +3218,36 @@ class BattleBot:
             if self._shore_clear_frames >= 2:
                 self._shore_hold = False
                 self._shore_clear_frames = 0
+                self._shore_reverse_attempts = 0
                 self.island_route_planner.reset()
                 self.engagement_route_planner.reset()
                 return False
         held = now - self._shore_hold_since
         slow = analysis.speed_knots is None or abs(analysis.speed_knots) <= 2.
-        if (analysis.stern_water and slow and held >= 2.
+        # A beached bow with an unreadable stern must not park the ship for the
+        # rest of the match: after 12 s, back off briefly even without a
+        # confirmed clear stern, then let the planner try again. Cap the
+        # attempts so the hold cannot turn into a reverse loop.
+        stern_ok = analysis.stern_water
+        unconfirmed_escape = held >= 12. and self._shore_reverse_attempts < 2
+        if ((stern_ok or unconfirmed_escape) and slow and held >= 2.
                 and now >= self.stuck_recovery.cooldown_until
                 and ((fresh and analysis.bow_near_shore) or held >= 8.)):
             self._shore_reverse = True
+            self._shore_reverse_attempts += 1
             self._apply_recovery(self.stuck_recovery.begin_reverse(
-                now, escape_rudder=analysis.island_avoidance_rudder, seconds=6.), now)
+                now, escape_rudder=analysis.island_avoidance_rudder,
+                seconds=6. if stern_ok else 3.), now)
+        elif (not stern_ok and held >= 12.
+                and self._shore_reverse_attempts >= 2):
+            # Two short back-offs did not clear the bow. Release the hold so
+            # the A/D planner can choose a different heading instead of
+            # waiting forever for a stern reading that never arrives.
+            self._shore_hold = False
+            self._shore_clear_frames = 0
+            self._shore_reverse_attempts = 0
+            self._grounding_watchdog.reset()
+            return False
         return True
 
     def _recheck_delayed_helm(self, analysis, avoidance_rudder=0.):
@@ -3367,7 +3392,13 @@ class BattleBot:
         if self.opening_autopilot_active:
             if self._autopilot_reverse_until is not None:
                 if now < self._autopilot_reverse_until:
-                    self.gamepad.reverse_escape()
+                    if not self._autopilot_reverse_sent:
+                        # One S-notch sequence owns the whole reverse window;
+                        # re-issuing it every OCR frame logged the same
+                        # manoeuvre several times and looked like repeated
+                        # reversing in the console.
+                        self.gamepad.reverse_escape()
+                        self._autopilot_reverse_sent = True
                     self.last_movement_command = None
                     self.last_movement_reason = (
                         "自动航行卡住，倒车脱困中；完成后交小地图闭环驾驶"
@@ -3375,6 +3406,7 @@ class BattleBot:
                     self._last_movement_mode = "autopilot_reverse"
                     return
                 self._autopilot_reverse_until = None
+                self._autopilot_reverse_sent = False
                 # The reverse already cancelled the game's own route. Do not
                 # pulse W here; that would drive forward into the same coast
                 # before closed-loop steering has a fresh plan.
@@ -3500,6 +3532,7 @@ class BattleBot:
                     self._autopilot_reverse_until = now + max(3.0, min(12.0, float(
                         self.strategy.get("autopilot_reverse_escape_seconds", 6.0))))
                     self.gamepad.reverse_escape()
+                    self._autopilot_reverse_sent = True
                     self.feedback.reset()
                     self.last_movement_command = None
                     self.last_movement_reason = (

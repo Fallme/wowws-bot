@@ -311,7 +311,13 @@ class UserInterventionMonitor:
             logger.info("[USER] 新的%s操作，暂停计时重置为 %.0f 秒",
                         "切屏" if trigger == "window_switch" else "键盘", self.pause_seconds)
         was_latched = self.latched
-        if now - self.intervention_started_at >= self.latch_seconds:
+        started_at = self.intervention_started_at
+        if started_at is None:
+            # A latch carried over from a restored/resumed session can leave
+            # the start stamp unset; never subtract None while the user is
+            # switching away.
+            started_at = self.intervention_started_at = now
+        if now - started_at >= self.latch_seconds:
             self.latched = True
             if not was_latched:
                 self._latched_while_away = not self._is_game_foreground(
