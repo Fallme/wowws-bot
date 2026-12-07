@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlparse
 import yaml
 
 from core import updater
+from core import telemetry
 from core.calibration import CalibrationStore
 from core.launcher import launcher_statuses, normalize_launch_client, last_launch_client, remember_launch_client
 from core.window import find_game_window
@@ -1533,6 +1534,7 @@ def exit_control_server(server):
         port = server.server_address[1]
     except Exception:
         pass
+    telemetry.flush()
     logger.info("控制台已退出%s，可以关闭网页", f"，端口 {port} 已释放" if port else "")
     os._exit(0)
 
@@ -1796,6 +1798,7 @@ def main():
     url = f"http://{host}:{port}"
     print(f"战舰控制台已启动: {url}")
     updater.start_auto()
+    telemetry.start()
     if (
         os.environ.get("WOWS_PANEL_NO_BROWSER") != "1"
         and "--no-browser" not in sys.argv
@@ -1807,6 +1810,7 @@ def main():
         pass
     finally:
         updater.stop_auto()
+        telemetry.flush()
         server.server_close()
 
 

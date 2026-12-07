@@ -1,9 +1,9 @@
-"""Minimal anonymous usage counter for the WoWS control panel.
+"""Minimal anonymous usage counter and dashboard for the WoWS panel.
 
-The client sends one random install id. The server hashes it with a local
-secret and keeps only the hash plus first/last-seen timestamps, so the
-database cannot be used to identify a machine. No version, ship, battle,
-account or screenshot data is accepted or stored.
+The client sends a random install id plus an event type (start / usage /
+update) and elapsed seconds for usage. The server hashes the id with a
+local secret and stores only the hash, timestamps and daily aggregates.
+No account, ship, battle, screenshot, version or platform data is stored.
 
 Run:
     python3 tools/telemetry_server.py --host 127.0.0.1 --port 8092 \
@@ -19,12 +19,19 @@ import secrets
 import sqlite3
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 INSTALL_ID = re.compile(r"[0-9a-f]{32}")
 DAY = 24 * 60 * 60
+LOCAL_TZ = timezone(timedelta(hours=8))
+DASHBOARD_PATH = Path(__file__).with_name("telemetry_dashboard.html")
+
+
+def local_day(now: float) -> str:
+    return datetime.fromtimestamp(now, LOCAL_TZ).strftime("%Y-%m-%d")
 
 
 class Store:
@@ -38,6 +45,16 @@ class Store:
                 user_hash TEXT PRIMARY KEY,
                 first_seen REAL NOT NULL,
                 last_seen REAL NOT NULL
+            )"""
+        )
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS daily (
+                day TEXT NOT NULL,
+                user_hash TEXT NOT NULL,
+                seconds REAL NOT NULL DEFAULT 0,
+                starts INTEGER NOT NULL DEFAULT 0,
+                updates INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(day, user_hash)
             )"""
         )
         self.db.commit()
@@ -57,17 +74,36 @@ class Store:
     def user_hash(self, install_id: str) -> str:
         return hashlib.sha256(self.salt + install_id.encode("ascii")).hexdigest()
 
-    def heartbeat(self, payload: dict, now: float) -> int:
+    def record(self, payload: dict, now: float) -> int:
         install_id = str(payload.get("install_id") or "").lower()
         if not INSTALL_ID.fullmatch(install_id):
             raise ValueError("invalid install_id")
+        event = str(payload.get("event") or "usage").lower()
+        if event not in {"start", "usage", "update", "pulse"}:
+            event = "usage"
+        try:
+            seconds = max(0.0, min(float(payload.get("seconds") or 0), 3600.0))
+        except (TypeError, ValueError):
+            seconds = 0.0
         user_hash = self.user_hash(install_id)
+        day = local_day(now)
         with self.lock:
             self.db.execute(
                 """INSERT INTO users(user_hash, first_seen, last_seen)
                    VALUES(?,?,?)
                    ON CONFLICT(user_hash) DO UPDATE SET last_seen=excluded.last_seen""",
                 (user_hash, now, now),
+            )
+            self.db.execute(
+                """INSERT INTO daily(day, user_hash, seconds, starts, updates)
+                   VALUES(?,?,?,?,?)
+                   ON CONFLICT(day, user_hash) DO UPDATE SET
+                     seconds=daily.seconds+excluded.seconds,
+                     starts=daily.starts+excluded.starts,
+                     updates=daily.updates+excluded.updates""",
+                (day, user_hash, seconds,
+                 1 if event == "start" else 0,
+                 1 if event == "update" else 0),
             )
             self.db.commit()
             total = self.db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
@@ -82,29 +118,69 @@ class Store:
                    FROM users""",
                 (now - 7 * DAY, now - 30 * DAY),
             ).fetchone()
+            today = local_day(now)
+            today_users = self.db.execute(
+                "SELECT COUNT(*) FROM daily WHERE day = ?", (today,)
+            ).fetchone()[0]
+            seconds, starts, updates = self.db.execute(
+                """SELECT COALESCE(SUM(seconds),0), COALESCE(SUM(starts),0),
+                          COALESCE(SUM(updates),0) FROM daily"""
+            ).fetchone()
         return {
             "active_7d": int(active7),
             "active_30d": int(active30),
             "total": int(total),
+            "today_active": int(today_users),
+            "usage_seconds": int(seconds),
+            "starts": int(starts),
+            "updates": int(updates),
             "generated_at": int(now),
         }
 
+    def dashboard(self, now: float, days: int = 30) -> dict:
+        summary = self.stats(now)
+        today = datetime.fromtimestamp(now, LOCAL_TZ).date()
+        start = (today - timedelta(days=days - 1)).isoformat()
+        with self.lock:
+            rows = self.db.execute(
+                """SELECT day, COUNT(*), COALESCE(SUM(seconds),0),
+                          COALESCE(SUM(starts),0), COALESCE(SUM(updates),0)
+                   FROM daily WHERE day >= ? GROUP BY day""",
+                (start,),
+            ).fetchall()
+        by_day = {row[0]: row[1:] for row in rows}
+        series = []
+        for offset in range(days):
+            day = (today - timedelta(days=days - 1 - offset)).isoformat()
+            users, seconds, starts, updates = by_day.get(day, (0, 0, 0, 0))
+            series.append({
+                "day": day,
+                "users": int(users),
+                "seconds": int(seconds),
+                "starts": int(starts),
+                "updates": int(updates),
+            })
+        return {**summary, "days": days, "series": series}
+
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "WowsTelemetry/1.1"
+    server_version = "WowsTelemetry/1.2"
 
     def log_message(self, fmt, *args):
         pass
 
-    def _json(self, status: int, payload: dict):
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    def _send(self, status: int, body: bytes, content_type: str):
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
+
+    def _json(self, status: int, payload: dict):
+        self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                   "application/json; charset=utf-8")
 
     def do_OPTIONS(self):
         self.send_response(HTTPStatus.NO_CONTENT)
@@ -114,10 +190,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        if self.path.rstrip("/") in {"/stats", "/wows-telemetry/stats"}:
+        path = self.path.rstrip("/")
+        if path in {"/stats", "/wows-telemetry/stats"}:
             self._json(HTTPStatus.OK, self.server.store.stats(time.time()))
             return
-        if self.path.rstrip("/") in {"/healthz", "/wows-telemetry/healthz"}:
+        if path in {"/dashboard-data", "/wows-telemetry/dashboard-data"}:
+            self._json(HTTPStatus.OK, self.server.store.dashboard(time.time()))
+            return
+        if path in {"/dashboard", "/wows-telemetry/dashboard"}:
+            try:
+                body = DASHBOARD_PATH.read_bytes()
+            except OSError:
+                self._json(HTTPStatus.NOT_FOUND, {"error": "dashboard_missing"})
+                return
+            self._send(HTTPStatus.OK, body, "text/html; charset=utf-8")
+            return
+        if path in {"/healthz", "/wows-telemetry/healthz"}:
             self._json(HTTPStatus.OK, {"ok": True})
             return
         self._json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
@@ -131,7 +219,7 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(payload, dict):
                 raise ValueError("payload must be an object")
-            total = self.server.store.heartbeat(payload, time.time())
+            total = self.server.store.record(payload, time.time())
         except (ValueError, json.JSONDecodeError) as error:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
             return

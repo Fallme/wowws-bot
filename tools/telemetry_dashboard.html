@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>战舰世界使用看板 · Aimemo</title>
+<style>
+:root{color-scheme:light;--bg:#f3f0e7;--card:#fffdf7;--ink:#1f2826;--muted:#6d7a75;--line:#ddd6c4;--gold:#c59a3a;--green:#2f8f6b;--red:#b4553f}
+*{box-sizing:border-box}
+body{margin:0;padding:28px 20px 56px;background:radial-gradient(circle at 12% 8%,#fff8e7,var(--bg));color:var(--ink);font:14px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1120px;margin:0 auto}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;justify-content:space-between;margin-bottom:22px}
+h1{margin:0;font-size:26px;letter-spacing:.02em}
+h1 span{color:var(--gold)}
+.sub{color:var(--muted);font-size:13px}
+.refresh{border:1px solid var(--line);background:var(--card);color:var(--ink);padding:8px 14px;border-radius:8px;cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(156px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;box-shadow:0 1px 0 #fff inset,0 6px 18px #3d34200d}
+.card small{display:block;color:var(--muted);font-size:12px;margin-bottom:6px}
+.card strong{font-size:28px;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.card em{font-style:normal;font-size:12px;color:var(--muted);margin-left:4px}
+.panel{margin-top:18px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px}
+.panel h2{margin:0 0 4px;font-size:15px}
+.panel .hint{color:var(--muted);font-size:12px;margin:0 0 14px}
+.legend{display:flex;gap:16px;font-size:12px;color:var(--muted);margin-top:8px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:8px 6px;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--muted);font-weight:600;font-size:12px}
+.error{color:var(--red);margin-top:14px}
+footer{margin-top:26px;color:var(--muted);font-size:12px}
+@media(max-width:600px){.card strong{font-size:23px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div>
+    <h1>战舰世界 <span>使用看板</span></h1>
+    <div class="sub">匿名统计：仅随机安装编号的哈希、启动次数与使用时长，不含账号、舰船或战斗数据。</div>
+  </div>
+  <button class="refresh" id="refresh">刷新</button>
+</header>
+
+<section class="grid" id="cards"></section>
+
+<section class="panel">
+  <h2>每日活跃用户</h2>
+  <p class="hint">最近 30 天打开过控制台的独立设备数</p>
+  <div id="usersChart"></div>
+</section>
+
+<section class="panel">
+  <h2>每日使用时长</h2>
+  <p class="hint">控制台累计运行时间（小时）</p>
+  <div id="timeChart"></div>
+</section>
+
+<section class="panel">
+  <h2>最近 7 天</h2>
+  <table>
+    <thead><tr><th>日期</th><th>活跃用户</th><th>使用时长</th><th>启动次数</th><th>更新检查</th></tr></thead>
+    <tbody id="table"></tbody>
+  </table>
+</section>
+
+<footer id="footer"></footer>
+<div class="error" id="error"></div>
+</main>
+<script>
+const fmtHours = seconds => (seconds / 3600).toFixed(seconds >= 36000 ? 0 : 1);
+const fmtInt = value => Number(value || 0).toLocaleString('zh-CN');
+
+function card(label, value, unit) {
+  return `<div class="card"><small>${label}</small><strong>${value}</strong>${unit ? `<em>${unit}</em>` : ''}</div>`;
+}
+
+function chart(series, key, color, formatter, kind = 'bar') {
+  const width = 980, height = 220, pad = { l: 38, r: 12, t: 12, b: 26 };
+  const innerW = width - pad.l - pad.r, innerH = height - pad.t - pad.b;
+  const values = series.map(item => Number(item[key] || 0));
+  const max = Math.max(1, ...values);
+  const step = innerW / Math.max(1, series.length);
+  let body = '';
+  if (kind === 'bar') {
+    body = series.map((item, index) => {
+      const value = values[index];
+      const h = value ? Math.max(2, innerH * value / max) : 0;
+      const x = pad.l + index * step + step * .18;
+      const w = step * .64;
+      return `<rect x="${x.toFixed(1)}" y="${(pad.t + innerH - h).toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${color}"><title>${item.day} · ${formatter(value)}</title></rect>`;
+    }).join('');
+  } else {
+    const points = series.map((item, index) => {
+      const x = pad.l + index * step + step / 2;
+      const y = pad.t + innerH - innerH * values[index] / max;
+      return [x, y];
+    });
+    const line = points.map(([x, y], index) => `${index ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+    const area = `${line} L${(pad.l + innerW).toFixed(1)},${pad.t + innerH} L${pad.l},${pad.t + innerH} Z`;
+    body = `<path d="${area}" fill="${color}" opacity=".12"></path><path d="${line}" fill="none" stroke="${color}" stroke-width="2"></path>` +
+      series.map((item, index) => `<circle cx="${points[index][0].toFixed(1)}" cy="${points[index][1].toFixed(1)}" r="2.5" fill="${color}"><title>${item.day} · ${formatter(values[index])}</title></circle>`).join('');
+  }
+  const ticks = [0, .5, 1].map(ratio => {
+    const y = pad.t + innerH - innerH * ratio;
+    const label = formatter(Math.round(max * ratio));
+    return `<line x1="${pad.l}" y1="${y}" x2="${width - pad.r}" y2="${y}" stroke="#e7e1d2"/><text x="${pad.l - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="#8a948f">${label}</text>`;
+  }).join('');
+  const labels = series.map((item, index) => {
+    if (series.length > 12 && index % 5 !== 0 && index !== series.length - 1) return '';
+    const x = pad.l + index * step + step / 2;
+    return `<text x="${x.toFixed(1)}" y="${height - 8}" text-anchor="middle" font-size="10" fill="#8a948f">${item.day.slice(5)}</text>`;
+  }).join('');
+  return `<svg viewBox="0 0 ${width} ${height}" width="100%" height="220" role="img">${ticks}${body}${labels}</svg>`;
+}
+
+async function load() {
+  const error = document.getElementById('error');
+  error.textContent = '';
+  try {
+    const response = await fetch('dashboard-data', { cache: 'no-store' });
+    const data = await response.json();
+    document.getElementById('cards').innerHTML = [
+      card('总用户', fmtInt(data.total), '台设备'),
+      card('今日活跃', fmtInt(data.today_active), '人'),
+      card('7 天活跃', fmtInt(data.active_7d), '人'),
+      card('30 天活跃', fmtInt(data.active_30d), '人'),
+      card('累计使用时长', fmtHours(data.usage_seconds), '小时'),
+      card('启动次数', fmtInt(data.starts), '次'),
+      card('更新检查', fmtInt(data.updates), '次'),
+    ].join('');
+    document.getElementById('usersChart').innerHTML = chart(data.series, 'users', '#c59a3a', value => `${value} 人`);
+    document.getElementById('timeChart').innerHTML = chart(data.series, 'seconds', '#2f8f6b', value => `${fmtHours(value)} 小时`, 'line');
+    const recent = data.series.slice(-7).reverse();
+    document.getElementById('table').innerHTML = recent.map(item =>
+      `<tr><td>${item.day}</td><td>${item.users}</td><td>${fmtHours(item.seconds)} 小时</td><td>${item.starts}</td><td>${item.updates}</td></tr>`
+    ).join('') || '<tr><td colspan="5">暂无数据</td></tr>';
+    document.getElementById('footer').textContent =
+      `统计时区 UTC+8 · 生成于 ${new Date(data.generated_at * 1000).toLocaleString('zh-CN')} · 每 60 秒自动刷新`;
+  } catch (err) {
+    error.textContent = `读取统计失败：${err.message}`;
+  }
+}
+document.getElementById('refresh').onclick = load;
+load();
+setInterval(load, 60000);
+</script>
+</body>
+</html>

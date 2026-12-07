@@ -264,9 +264,10 @@ def _send_heartbeat(version: str, count: int | None = None) -> bool | None:
         return bool(stamp.get("sent_at"))
     payload = json.dumps(
         {
-            # Only the random local id is transmitted. Version, platform and
-            # counters stay on the user's machine.
+            # Only the random local id and the event type are transmitted.
+            # Version, platform and counters stay on the user's machine.
             "install_id": install_id(),
+            "event": "update",
         },
         ensure_ascii=False,
     ).encode("utf-8")

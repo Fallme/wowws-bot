@@ -58,13 +58,16 @@ def test_same_install_counts_once_and_recent_installs_are_active(collector):
     assert result["total"] == 2
     assert result["active_7d"] == 2
     assert result["active_30d"] == 2
-    assert set(result) == {"active_7d", "active_30d", "total", "generated_at"}
+    assert set(result) >= {"active_7d", "active_30d", "total",
+                           "today_active", "usage_seconds", "starts",
+                           "updates", "generated_at"}
 
 
 def test_only_a_salted_hash_is_stored(tmp_path):
     database = tmp_path / "telemetry.db"
     store = Store(database)
-    store.heartbeat({"install_id": "a" * 32, "version": "secret", "platform": "x"}, time.time())
+    store.record({"install_id": "a" * 32, "version": "secret", "platform": "x",
+                  "event": "usage", "seconds": 90}, time.time())
 
     raw = database.read_bytes()
     assert b"a" * 32 not in raw
@@ -76,6 +79,29 @@ def test_only_a_salted_hash_is_stored(tmp_path):
     assert len(rows) == 1
 
 
+def test_daily_usage_starts_and_updates_are_aggregated(collector):
+    for payload in (
+        {"install_id": "e" * 32, "event": "start"},
+        {"install_id": "e" * 32, "event": "usage", "seconds": 600},
+        {"install_id": "e" * 32, "event": "usage", "seconds": 300},
+        {"install_id": "e" * 32, "event": "update"},
+    ):
+        post(collector, payload)
+    result = stats(collector)
+    assert result["usage_seconds"] == 900
+    assert result["starts"] == 1
+    assert result["updates"] == 1
+    assert result["today_active"] == 1
+
+    with urllib.request.urlopen(collector + "/dashboard-data", timeout=3) as response:
+        dashboard = json.load(response)
+    assert dashboard["days"] == 30 and len(dashboard["series"]) == 30
+    today = dashboard["series"][-1]
+    assert today["users"] == 1
+    assert today["seconds"] == 900
+    assert today["starts"] == 1 and today["updates"] == 1
+
+
 def test_invalid_install_id_is_rejected_without_storing(collector):
     with pytest.raises(urllib.error.HTTPError) as error:
         post(collector, {"install_id": "not-an-id"})
@@ -85,8 +111,8 @@ def test_invalid_install_id_is_rejected_without_storing(collector):
 
 def test_stale_install_is_not_in_active_counts(tmp_path):
     store = Store(tmp_path / "telemetry.db")
-    store.heartbeat({"install_id": "c" * 32}, time.time() - 40 * 24 * 3600)
-    store.heartbeat({"install_id": "d" * 32}, time.time())
+    store.record({"install_id": "c" * 32}, time.time() - 40 * 24 * 3600)
+    store.record({"install_id": "d" * 32}, time.time())
     result = store.stats(time.time())
     assert result["total"] == 2
     assert result["active_7d"] == 1
