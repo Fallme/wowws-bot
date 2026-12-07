@@ -21,7 +21,7 @@ for(const [key,name,value,min,max] of [
 for(const [id,m] of Object.entries(helmMaps))el('maps').add(new Option(m.name,id));
 el('maps').value=Object.keys(helmMaps).find(id=>helmMaps[id].name.includes('Rio'))||el('maps').value;
 let land,mask,ship,trail,playing=false,gear=1,locked=0,last=0,trailTime=0,status='',simClock=0;
-let selected=false,drag=null,goal=null,placing=false,auto=false;
+let selected=false,drag=null,goal=null,userGoal=null,placing=false,auto=false;
 const enemies=[];
 let placingEnemies=false,activeEnemy=null,removedEnemies=0;
 const KILL_DURATIONS=[30,60,90,120];
@@ -31,7 +31,10 @@ function placeMode(on){
  canvas.style.cursor=on?'crosshair':'';
 }
 function clearEnemies(){
- if(activeEnemy){goal=null;navGoal=null;navPath=null;auto=false;gear=1;locked=0;el('autoDrive').setAttribute('aria-pressed','false')}
+ if(activeEnemy){
+  if(userGoal){goal=userGoal;navGoal=null;navPath=null;status='敌舰已清除，继续前往终点'}
+  else{goal=null;navGoal=null;navPath=null;auto=false;gear=1;locked=0;el('autoDrive').setAttribute('aria-pressed','false')}
+ }
  enemies.length=0;activeEnemy=null;removedEnemies=0;placeMode(false);
 }
 el('placeEnemy').onclick=()=>{placeMode(!placingEnemies);canvas.focus();draw()};
@@ -52,8 +55,8 @@ function deployRandomEnemies(count=20){
   }
  }
  enemies.push(...placed);
- activeEnemy=null;goal=null;navGoal=null;navPath=null;
- status=placed.length?'已随机部署 '+placed.length+' 艘敌舰':'未找到可部署水域';
+ activeEnemy=null;goal=userGoal||null;navGoal=null;navPath=null;
+ status=placed.length?'已随机部署 '+placed.length+' 艘敌舰'+(userGoal?'（先前往终点）':''):'未找到可部署水域';
 }
 function distanceTo(e){return Math.hypot(ship.x-e.x,ship.y-e.y)}
 function approachEnemy(){
@@ -123,7 +126,10 @@ function tickEnemies(dt){
   enemies.splice(i,1);removedEnemies++;
   if(e===activeEnemy){activeEnemy=null;goal=null;navGoal=null;navPath=null}
  }
- if(!enemies.length&&auto){auto=false;gear=1;locked=0;status='模拟敌舰已全部清除';el('autoDrive').setAttribute('aria-pressed','false')}
+ if(!enemies.length&&auto){
+  if(userGoal){goal=userGoal;navGoal=null;navPath=null;activeEnemy=null;status='模拟敌舰已全部清除，继续前往终点'}
+  else{auto=false;gear=1;locked=0;status='模拟敌舰已全部清除';el('autoDrive').setAttribute('aria-pressed','false')}
+ }
 }
 function blocked(x,y){
  const px=Math.floor(x/span*1024),py=Math.floor(y/span*1024);
@@ -150,7 +156,7 @@ function reset(){
  if(!spawn)throw Error('没有可用水域起点');
  ship={...spawn,h:0,v:0,r:0,w:0};trail=[spawn];gear=1;locked=0;trailTime=0;status='';simClock=0;
 spawnPoint={x:spawn.x,y:spawn.y};navGrid=null;navPath=null;navGoal=null;
-goal=null;enemies.length=0;placing=false;auto=false;resetAutoMemory();el('autoDrive').setAttribute('aria-pressed','false');
+goal=null;userGoal=null;enemies.length=0;placing=false;auto=false;resetAutoMemory();el('autoDrive').setAttribute('aria-pressed','false');
  el('info').textContent=map.name+' · 客户端固定岸线 '+map.build;
  pause();draw()
 }
@@ -326,12 +332,20 @@ function followMotion(){
  locked=leg.u;gear=leg.notch;return true;
 }
 function autoStep(){
- if(!training&&enemies.length&&approachEnemy())return;
+ // A user-placed goal owns the route first; enemies are handled after it.
+ if(!training&&!userGoal&&enemies.length&&approachEnemy())return;
  if(!goal)return;
  const goalDist=Math.hypot(goal.x-ship.x,goal.y-ship.y);
  if(goalDist<300){
-  gear=1;auto=false;locked=0;status='已到达终点';
-  el('autoDrive').setAttribute('aria-pressed','false');
+  gear=1;auto=false;locked=0;
+  if(!training&&userGoal&&enemies.length){
+   userGoal=null;goal=null;navGoal=null;navPath=null;activeEnemy=null;resetAutoMemory();
+   auto=true;status='终点已到达，开始清除敌舰';
+   el('autoDrive').setAttribute('aria-pressed','true');
+  }else{
+   status='已到达终点';
+   el('autoDrive').setAttribute('aria-pressed','false');
+  }
   return;
  }
  if(followMotion())return;
@@ -563,14 +577,13 @@ canvas.onpointerdown=e=>{
  }
  const hit=Math.hypot(e.clientX-marker.left-marker.width/2,e.clientY-marker.top-marker.height/2)<=Math.max(36,marker.width,marker.height);
  if(!hit){
-  if(enemies.length){status='清空敌舰后可切换为终点导航';draw();return}
   const rect=canvas.getBoundingClientRect(),cam=camera();
   const x=cam.left+(e.clientX-rect.left)*cam.view/rect.width;
   const y=cam.top+(e.clientY-rect.top)*cam.view/rect.height;
   if(!goalAllowed(x,y))status='终点必须远离山体且与本舰连通（封闭水域不可达）';
   else{
-   goal={x,y};navGoal=null;resetAutoMemory();
-   status=auto?'已更新终点':'终点已放置，点“自动前往”开始';
+   goal={x,y};userGoal={x,y};activeEnemy=null;navGoal=null;navPath=null;resetAutoMemory();
+   status=auto?'已更新终点，到达后再清除敌舰':'终点已放置，点“自动前往”开始';
   }
   draw();return;
  }
@@ -771,7 +784,7 @@ function reportTraining(){
 function restoreAfterTraining(){
  training=false;
  if(trainSaved){
-  Object.assign(ship,trainSaved.ship);goal=trainSaved.goal;auto=trainSaved.auto;
+  Object.assign(ship,trainSaved.ship);goal=trainSaved.goal;userGoal=trainSaved.userGoal;auto=trainSaved.auto;
   simClock=trainSaved.simClock;trail=trainSaved.trail;navGoal=null;navPath=null;playing=false;
   el('play').textContent='开始 / 继续';
   el('autoDrive').setAttribute('aria-pressed',String(auto));
@@ -793,7 +806,7 @@ function startTraining(){
  if(training)return;
  trainTotal=clamp(parseInt(el('trainRounds').value,10)||1000,10,5000);
  pause();auto=false;el('autoDrive').setAttribute('aria-pressed','false');
- trainSaved={ship:{...ship},goal,auto,simClock,trail:trail.map(point=>({...point}))};
+ trainSaved={ship:{...ship},goal,userGoal,auto,simClock,trail:trail.map(point=>({...point}))};
  buildNavGrid();spawnPoint=spawnPoint||{x:ship.x,y:ship.y};
  trainStats=newTrainStats();trainIndex=0;trainAbort=false;training=true;
  trainChunk();
