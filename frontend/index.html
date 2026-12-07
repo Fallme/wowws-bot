@@ -16,21 +16,16 @@
     <link rel="stylesheet" href="/themes/base.css?v=20261101_1" />
     <script>
       (function () {
-        var themes = [
-          "classic", "light-gold", "mid-grey", "mono",
-          "navy", "amber", "teal", "violet", "pixel"
-        ];
-        var aliases = { endfield: "light-gold", arknights: "mid-grey" };
+        var themes = ["classic", "light-gold"];
+        var aliases = {
+          endfield: "light-gold", arknights: "light-gold",
+          "mid-grey": "light-gold", mono: "light-gold", navy: "light-gold",
+          amber: "light-gold", teal: "light-gold", violet: "light-gold",
+          pixel: "light-gold"
+        };
         var colors = {
           classic: "#0c171c",
-          "light-gold": "#f5f6f7",
-          "mid-grey": "#6d7276",
-          mono: "#ffffff",
-          navy: "#0e1622",
-          amber: "#1c1511",
-          teal: "#e7efee",
-          violet: "#efedf4",
-          pixel: "#0b1018"
+          "light-gold": "#f5f6f7"
         };
         var theme = "light-gold";
         try {
@@ -82,18 +77,11 @@
           </div>
           <div class="theme-picker" id="themePicker">
             <button type="button" class="theme-trigger" id="themeTrigger" aria-haspopup="listbox" aria-expanded="false" title="切换界面主题">
-              <i class="swatch"></i><span id="themeCurrentLabel">浅金</span><b class="caret">▾</b>
+              <i class="swatch"></i><span id="themeCurrentLabel">白金</span><b class="caret">▾</b>
             </button>
             <div class="theme-menu" id="themeMenu" role="listbox" aria-label="界面主题" hidden>
               <button type="button" class="theme-option" role="option" data-theme-option="classic" aria-selected="false"><i class="swatch"></i><span>黑金</span><b class="check">✓</b></button>
-              <button type="button" class="theme-option" role="option" data-theme-option="light-gold" aria-selected="true"><i class="swatch"></i><span>浅金</span><b class="check">✓</b></button>
-              <button type="button" class="theme-option" role="option" data-theme-option="mid-grey" aria-selected="false"><i class="swatch"></i><span>中灰</span><b class="check">✓</b></button>
-              <button type="button" class="theme-option" role="option" data-theme-option="mono" aria-selected="false"><i class="swatch"></i><span>灰白</span><b class="check">✓</b></button>
-              <button type="button" class="theme-option" role="option" data-theme-option="navy" aria-selected="false"><i class="swatch"></i><span>深蓝</span><b class="check">✓</b></button>
-              <button type="button" class="theme-option" role="option" data-theme-option="amber" aria-selected="false"><i class="swatch"></i><span>暖褐</span><b class="check">✓</b></button>
-              <button type="button" class="theme-option" role="option" data-theme-option="teal" aria-selected="false"><i class="swatch"></i><span>青灰</span><b class="check">✓</b></button>
-              <button type="button" class="theme-option" role="option" data-theme-option="violet" aria-selected="false"><i class="swatch"></i><span>紫灰</span><b class="check">✓</b></button>
-              <button type="button" class="theme-option" role="option" data-theme-option="pixel" aria-selected="false"><i class="swatch"></i><span>像素</span><b class="check">✓</b></button>
+              <button type="button" class="theme-option" role="option" data-theme-option="light-gold" aria-selected="true"><i class="swatch"></i><span>白金</span><b class="check">✓</b></button>
             </div>
           </div>
           <div class="system-chip" id="systemChip">

@@ -313,3 +313,18 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 #routeVisual .ship-marker::before{background-color:#111315!important}
 .exit-chip{color:#b23b2e;border-color:#d9b0aa}
 .exit-chip:hover{border-color:#b23b2e}
+
+/* 黑金主题：战术图保持深色，不沿用浅金的白底。 */
+html[data-theme="classic"] #routeVisual:not(.has-live-minimap){
+  background-color:#14262d!important;
+  background-image:linear-gradient(90deg,#8cacb329 1px,transparent 1px),linear-gradient(#8cacb329 1px,transparent 1px)!important;
+  background-size:10% 10%!important;
+}
+html[data-theme="classic"] #mapIslands polygon{fill:#84786b!important;stroke:#cfbd94!important;stroke-width:1.25!important}
+html[data-theme="classic"] #routeVisual .radar-zone{color:#f1f5ef!important;text-shadow:0 1px 3px #061316!important;border-color:#b9ccbf!important;background:#b4cfca16!important}
+html[data-theme="classic"] #routeVisual .radar-zone.hostile{border-color:#ff8672!important;background:#df645526!important;color:#ffb8b0!important}
+html[data-theme="classic"] #routeVisual .radar-zone.friendly{border-color:#7eddb2!important;background:#4cba8824!important;color:#b4f7da!important}
+html[data-theme="classic"] #routeVisual .radar-zone.provisional{background:transparent!important}
+html[data-theme="classic"] #routeVisual .ship-marker{color:#f5f8f9!important;filter:drop-shadow(0 1px 2px #07191d)!important}
+html[data-theme="classic"] #routeVisual .ship-marker::before{background-color:#f5f8f9!important}
+html[data-theme="classic"] .radar-trail path{stroke:#8ef0dd!important}
