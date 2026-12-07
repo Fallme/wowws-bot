@@ -3,21 +3,26 @@ const canvas=el('chart'),ctx=canvas.getContext('2d');
 const params={}, keys=new Set(), orders=[-.25,0,.25,.5,.75,1];
 const orderNames=['倒车','停车','前进 ¼','前进 ½','前进 ¾','全速'];
 const span=50000;
+let secondaryRange=10000;
 const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
 for(const [key,name,value,min,max] of [
  ['hp','主机马力 hp',165000,10000,400000],['speed','额定航速 kn',31,5,60],['t90','加速至九成 s',65,5,240],
- ['shift','中舵至满舵 s',17.3,1,60],['radius','满舵半径 m',940,100,3000]]){
+ ['shift','中舵至满舵 s',17.3,1,60],['radius','满舵半径 m',940,100,3000],
+ ['secondaryKm','副炮范围 km',10,1,15]]){
  const label=document.createElement('label'), field=document.createElement('input');
  Object.assign(field,{type:'number',min,max,step:'any',value});
  params[key]=value;label.textContent=name;label.append(field);el('settings').append(label);
- field.onchange=()=>{params[key]=clamp(Number(field.value)||value,min,max);field.value=params[key]};
+ field.onchange=()=>{
+  params[key]=clamp(Number(field.value)||value,min,max);field.value=params[key];
+  if(key==='secondaryKm')secondaryRange=params.secondaryKm*1000;
+  draw();
+ };
 }
 for(const [id,m] of Object.entries(helmMaps))el('maps').add(new Option(m.name,id));
 el('maps').value=Object.keys(helmMaps).find(id=>helmMaps[id].name.includes('Rio'))||el('maps').value;
 let land,mask,ship,trail,playing=false,gear=1,locked=0,last=0,trailTime=0,status='',simClock=0;
 let selected=false,drag=null,goal=null,placing=false,auto=false;
 const enemies=[];
-const secondaryRange=10000;
 let placingEnemies=false,activeEnemy=null,removedEnemies=0;
 const KILL_DURATIONS=[30,60,90,120];
 function randomKillDuration(){return KILL_DURATIONS[Math.floor(Math.random()*KILL_DURATIONS.length)]}
@@ -613,7 +618,7 @@ function draw(){
   ctx.restore();
  }
  el('enemyInfo').textContent=(placingEnemies?'点击水域连续布置 · ':'')+(enemies.length||removedEnemies?
-  '剩余 '+enemies.length+' · 已清除 '+removedEnemies+(activeEnemy?' · #'+activeEnemy.id+' 距离 '+(distanceTo(activeEnemy)/1000).toFixed(1)+' km · 接触 '+activeEnemy.seconds.toFixed(0)+'/'+activeEnemy.duration+' s':''):'副炮范围 10 km，半速绕行，每艘消灭时长随机 '+KILL_DURATIONS[0]+'–'+KILL_DURATIONS[KILL_DURATIONS.length-1]+' 秒');
+  '剩余 '+enemies.length+' · 已清除 '+removedEnemies+(activeEnemy?' · #'+activeEnemy.id+' 距离 '+(distanceTo(activeEnemy)/1000).toFixed(1)+' km · 接触 '+activeEnemy.seconds.toFixed(0)+'/'+activeEnemy.duration+' s':''):'副炮范围 '+(secondaryRange/1000)+' km，半速绕行，每艘消灭时长随机 '+KILL_DURATIONS[0]+'–'+KILL_DURATIONS[KILL_DURATIONS.length-1]+' 秒');
  if(goal){
   ctx.save();ctx.setLineDash([10/factor,8/factor]);ctx.strokeStyle='#c9772b';ctx.lineWidth=2.5/factor;
   ctx.beginPath();ctx.moveTo(ship.x,ship.y);ctx.lineTo(goal.x,goal.y);ctx.stroke();ctx.setLineDash([]);

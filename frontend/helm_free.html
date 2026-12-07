@@ -8,7 +8,7 @@
 <div class="run"><output id="telemetry" aria-label="船况"></output><output id="simTime" aria-label="对局时间">0:00</output><button id="play">开始</button><button id="reset">复位</button></div>
 <div class="strip"><button id="autoDrive" aria-pressed="false">自动驾驶</button><button id="mapCycle">切换地图</button><output id="goalInfo" aria-label="终点距离"></output></div>
 <div class="strip"><label class="rateLabel">倍速<input id="rate" type="range" min="1" max="512" step="1" value="4" aria-label="时间倍速"><output id="rateOut">4×</output></label></div>
-<fieldset><legend>模拟敌舰</legend><div class="strip"><button id="placeEnemy" aria-pressed="false">放置敌舰</button><button id="randomEnemies">随机布 20 艘</button><button id="clearEnemies">清空敌舰</button></div><small id="enemyInfo">副炮范围 10 km，半速绕行，每艘消灭时长随机生成。</small></fieldset>
+<fieldset><legend>模拟敌舰</legend><div class="strip"><button id="placeEnemy" aria-pressed="false">放置敌舰</button><button id="randomEnemies">随机布 20 艘</button><button id="clearEnemies">清空敌舰</button></div><small id="enemyInfo">副炮范围可在“试航设置”里调整（默认 10 km，最大 15 km），半速绕行，每艘消灭时长随机生成。</small></fieldset>
 <fieldset><legend>车钟</legend><div id="gears" class="strip"></div></fieldset>
 <fieldset><legend>实际舵位</legend><div id="rudder" role="meter" aria-label="实际舵位" aria-valuemin="-100" aria-valuemax="100"><i></i><b></b><s id="rudderTarget"></s></div><div class="scale"><span>左满舵</span><output id="reading">中舵</output><span>右满舵</span></div></fieldset>
 <fieldset><legend>按住打舵</legend><div class="strip"><button data-hold="a">A　左舵</button><button data-hold="d">D　右舵</button></div></fieldset>
