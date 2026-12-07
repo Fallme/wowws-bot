@@ -133,7 +133,77 @@ function Get-PythonCandidates {
     }
 }
 
-function Find-BasePython {
+function Install-Python311 {
+    $mode = ($env:WOWS_PYTHON_INSTALL + '').Trim().ToLowerInvariant()
+    if ($mode -eq 'never') { return $null }
+    if ($mode -ne 'auto') {
+        if (-not [Environment]::UserInteractive) { return $null }
+        Write-Host ''
+        Write-Host '未找到 64 位 Python 3.11。' -ForegroundColor Yellow
+        $answer = Read-Host '是否自动下载并安装 Python 3.11？仅安装到当前用户，不需要管理员权限 [Y/n]'
+        if ($answer -match '^\s*[nN]') {
+            Write-StartupLog '用户拒绝自动安装 Python 3.11'
+            return $null
+        }
+    }
+    Write-StartupLog '开始自动安装 Python 3.11（当前用户）'
+    $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
+    if ($winget) {
+        Write-StartupLog '尝试通过 winget 安装 Python 3.11'
+        & $winget.Source install --id Python.Python.3.11 -e --scope user --silent --accept-package-agreements --accept-source-agreements 2>&1 | ForEach-Object {
+            Write-StartupLog $_.ToString()
+        }
+    }
+    $installer = Join-Path $env:TEMP 'python-3.11.9-amd64.exe'
+    $installed = $false
+    foreach ($path in @(
+        "$env:LOCALAPPDATA\Programs\Python\Python311\python.exe",
+        "$env:ProgramFiles\Python311\python.exe"
+    )) {
+        if (Test-PythonInterpreter $path) { $installed = $true; break }
+    }
+    if (-not $installed) {
+        try {
+            Write-StartupLog '正在从 python.org 下载 Python 3.11.9 安装包'
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://www.python.org/ftp/python/3.11.9/python-3.11.9-amd64.exe' -OutFile $installer
+            $signature = Get-AuthenticodeSignature -LiteralPath $installer
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Python Software Foundation') {
+                throw "Python 安装包签名校验失败：$($signature.Status)"
+            }
+            Write-StartupLog '安装包签名校验通过，正在静默安装'
+            $args = @(
+                '/quiet', 'InstallAllUsers=0', 'PrependPath=0', 'Include_launcher=0',
+                'Include_test=0', 'Include_doc=0', 'Include_pip=1'
+            )
+            $process = Start-Process -FilePath $installer -ArgumentList $args -Wait -PassThru
+            Write-StartupLog "Python 安装程序退出码：$($process.ExitCode)"
+            if ($process.ExitCode -ne 0) {
+                throw "Python 安装失败，退出码 $($process.ExitCode)"
+            }
+        } catch {
+            Write-StartupLog "自动安装 Python 失败：$($_.Exception.Message)"
+            return $null
+        } finally {
+            Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Write-StartupLog '等待 Python 3.11 注册完成'
+    foreach ($attempt in 1..30) {
+        foreach ($candidate in Get-PythonCandidates) {
+            $selected = Test-PythonInterpreter $candidate.Path @($candidate.Prefix)
+            if ($selected) {
+                Write-StartupLog "Python 3.11 自动安装完成：$selected"
+                return $selected
+            }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    Write-StartupLog 'Python 安装完成后仍未找到可用的 3.11 解释器'
+    return $null
+}
+
+function Find-BasePython([switch]$AllowInstall) {
     if ($env:WOWS_PYTHON) {
         $configured = [Environment]::ExpandEnvironmentVariables($env:WOWS_PYTHON.Trim('"'))
         $selected = Test-PythonInterpreter $configured
@@ -146,6 +216,10 @@ function Find-BasePython {
         $selected = Test-PythonInterpreter $candidate.Path @($candidate.Prefix)
         if ($selected) { return $selected }
     }
+    if ($AllowInstall) {
+        $installed = Install-Python311
+        if ($installed) { return $installed }
+    }
     throw "没有找到可用的 64 位 Python 3.11（已检查 py、python、注册表和常见目录）。请从 https://www.python.org/downloads/windows/ 安装 Python 3.11 的 Windows installer (64-bit)，然后重新双击 start_project.bat；也可通过 WOWS_PYTHON 指定已有 python.exe 的完整路径。"
 }
 
@@ -157,7 +231,7 @@ function Resolve-ProjectPython([switch]$CheckOnly) {
         Write-StartupLog "使用项目 Python：$existing（3.11 / 64 位）"
         return $existing
     }
-    $basePython = Find-BasePython
+    $basePython = Find-BasePython -AllowInstall:(-not $CheckOnly)
     Write-StartupLog "找到 Python：$basePython（3.11 / 64 位）"
     if ($CheckOnly) { return $basePython }
     if (Test-Path -LiteralPath $venv) {

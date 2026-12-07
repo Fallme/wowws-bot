@@ -14,7 +14,7 @@
 只需要准备：
 
 - Windows 10 或 Windows 11；
-- 64 位 Python 3.11；启动脚本会自动查找已安装的解释器，未安装 `py` 启动器或未加入 PATH 也可识别常规安装；
+- 64 位 Python 3.11；启动脚本会自动查找已安装的解释器，未安装 `py` 启动器或未加入 PATH 也可识别常规安装；完全找不到时会在窗口内询问是否自动下载并安装 Python 3.11.9（仅当前用户，不需要管理员，安装包会校验 Python Software Foundation 签名），也可选择跳过手动安装；
 - Steam 版或 WG Game Center 版《战舰世界》；
 - 首次安装依赖时能够联网。
 
@@ -164,7 +164,7 @@ $env:WOWS_PYTHON = 'D:\Python311\python.exe'
 .\start_project.bat
 ```
 
-未安装兼容版本时，请安装 64 位 Python 3.11 后重新双击。不要把 Microsoft Store 的未安装占位别名当作已安装的 Python；脚本会跳过这类别名。
+未安装兼容版本时，启动脚本会先尝试 `winget`，失败则从 python.org 下载官方安装包；确认后自动安装 64 位 Python 3.11（当前用户）。也可以拒绝自动安装、手动安装后重新双击。不要把 Microsoft Store 的未安装占位别名当作已安装的 Python；脚本会跳过这类别名。设置 `WOWS_PYTHON_INSTALL=never` 可完全禁用自动安装，`=auto` 可不询问直接安装（适合无人值守部署）。
 
 ### 安装依赖失败
 
