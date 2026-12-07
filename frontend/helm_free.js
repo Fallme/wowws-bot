@@ -124,7 +124,7 @@ function reset(){
  if(!spawn)throw Error('没有可用水域起点');
  ship={...spawn,h:0,v:0,r:0,w:0};trail=[spawn];gear=1;locked=0;trailTime=0;status='';simClock=0;
 spawnPoint={x:spawn.x,y:spawn.y};navGrid=null;navPath=null;navGoal=null;
-goal=null;placing=false;auto=false;resetAutoMemory();el('autoDrive').setAttribute('aria-pressed','false');
+goal=null;enemies.length=0;placing=false;auto=false;resetAutoMemory();el('autoDrive').setAttribute('aria-pressed','false');
  el('info').textContent=map.name+' · 客户端固定岸线 '+map.build;
  pause();draw()
 }
@@ -170,9 +170,9 @@ function syncTheme(){
 }
 syncTheme();
 if(parent!==window)new MutationObserver(syncTheme).observe(parent.document.documentElement,{attributes:true,attributeFilter:['data-theme']});
-function corridorClearance(x,y,h){
- let clearance=4200;
- for(const d of [500,900,1400,2000,2700,3500,4200]){
+function corridorClearance(x,y,h,distances=[500,900,1400,2000,2700,3500,4200]){
+ let clearance=distances[distances.length-1];
+ for(const d of distances){
   for(const half of [0,-150,150]){
    const px=x+d*Math.cos(h)-half*Math.sin(h);
    const py=y+d*Math.sin(h)+half*Math.cos(h);
@@ -181,11 +181,23 @@ function corridorClearance(x,y,h){
  }
  return clearance;
 }
+function legacyClearanceScore(x,y,h){
+ let score=0;
+ for(const d of [600,1200,2000,3000,4000]){
+  for(const half of [0,-150,150]){
+   const px=x+d*Math.cos(h)-half*Math.sin(h);
+   const py=y+d*Math.sin(h)+half*Math.cos(h);
+   if(!collision(px,py,h))score+=1;
+  }
+ }
+ return score;
+}
 function bearingError(target){
  let error=(target-ship.h+Math.PI)%(2*Math.PI);
  if(error<0)error+=2*Math.PI;
  return error-Math.PI;
 }
+const LEGACY_AVOIDANCE=new URLSearchParams(location.search).get('legacy')==='1';
 let avoidSide=0,autoLastGoal=null,autoLastDist=0,autoLastAt=0,autoNoProgress=0;
 function resetAutoMemory(){
  motionGoal=null;autoLastGoal=null;autoLastDist=0;autoLastAt=0;autoNoProgress=0;
@@ -298,27 +310,41 @@ function autoStep(){
  else if(simClock-autoLastAt>=10){
   if(goalDist>autoLastDist-3)autoNoProgress+=10;else autoNoProgress=0;
   autoLastDist=goalDist;autoLastAt=simClock;
-  if(autoNoProgress>=20){
+  if(autoNoProgress>=(training?60:20)){
    // The current path is not closing range: plan again from here.
    navGoal=null;navPath=null;autoNoProgress=0;
   }
  }
  const desired=Math.atan2(waypoint.y-ship.y,waypoint.x-ship.x);
- let best=null,bestClear=-1,bestDeg=0;
- for(const deg of [0,8,-8,16,-16,24,-24,34,-34,45,-45,58,-58,72,-72,90,-90,110,-110,135,-135]){
-  const heading=desired+deg*Math.PI/180;
-  let clearance=corridorClearance(ship.x,ship.y,heading);
-  if(avoidSide&&deg&&Math.sign(deg)!==avoidSide&&clearance<3500)clearance-=220;
-  if(clearance>bestClear||(clearance===bestClear&&Math.abs(deg)<Math.abs(bestDeg))){
-   bestClear=clearance;best=heading;bestDeg=deg;
+ if(LEGACY_AVOIDANCE){
+  let best=null,bestScore=-1;
+  for(const deg of [0,5,-5,10,-10,15,-15,20,-20,26,-26,32,-32,40,-40,50,-50,65,-65,80,-80,100,-100,120,-120]){
+   const heading=desired+deg*Math.PI/180;
+   let score=legacyClearanceScore(ship.x,ship.y,heading);
+   if(avoidSide&&deg&&Math.sign(deg)!==avoidSide&&score<15)score-=.5;
+   if(score>bestScore){bestScore=score;best=heading}
+   if(bestScore===15)break;
   }
+  avoidSide=bestScore>=15?0:Math.sign(bearingError(best));
+  locked=clamp(bearingError(best)*2.2-ship.w*10,-1,1);
+  const error=Math.abs(bearingError(best))*180/Math.PI;
+  gear=bestScore<8?1:bestScore<15?2:(error>=30?2:error>=15?3:error>=6?4:5);
+ } else {
+  let best=null,bestClear=-1,bestDeg=0;
+  for(const deg of [0,8,-8,16,-16,24,-24,34,-34,45,-45,58,-58,72,-72,90,-90,110,-110,135,-135]){
+   const heading=desired+deg*Math.PI/180;
+   let clearance=corridorClearance(ship.x,ship.y,heading);
+   if(avoidSide&&deg&&Math.sign(deg)!==avoidSide&&clearance<3500)clearance-=220;
+   if(clearance>bestClear||(clearance===bestClear&&Math.abs(deg)<Math.abs(bestDeg))){
+    bestClear=clearance;best=heading;bestDeg=deg;
+   }
+  }
+  avoidSide=bestClear>=3500?0:(bestDeg>0?1:bestDeg<0?-1:avoidSide);
+  locked=clamp(bearingError(best)*2.2-ship.w*10,-1,1);
+  const error=Math.abs(bearingError(best))*180/Math.PI;
+  gear=bestClear<650?1:bestClear<1100?2:bestClear<1900?3
+   :(error>=30?3:error>=15?4:5);
  }
- avoidSide=bestClear>=3500?0:(bestDeg>0?1:bestDeg<0?-1:avoidSide);
- locked=clamp(bearingError(best)*2.2-ship.w*10,-1,1);
- const error=Math.abs(bearingError(best))*180/Math.PI;
- // Slow down while there is still room to turn, not at the last moment.
- gear=bestClear<650?1:bestClear<1100?2:bestClear<1900?3
-  :(error>=30?3:error>=15?4:5);
  if(goalDist<800&&gear>3)gear=3;
  if(goalDist<500&&gear>2)gear=2;
 }
@@ -331,21 +357,34 @@ function buildNavGrid(){
   navGrid[y*NAV+x]=collision((x+.5)*span/NAV,(y+.5)*span/NAV,0)?1:0;
  }
  // Dilate blocked cells so A* avoids gaps the 500x300 m hull cannot turn in.
- const dilated=new Uint8Array(NAV*NAV);
- for(let y=0;y<NAV;y++)for(let x=0;x<NAV;x++){
-  if(!navGrid[y*NAV+x])continue;
-  for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
-   const nx=x+dx,ny=y+dy;
-   if(nx>=0&&ny>=0&&nx<NAV&&ny<NAV)dilated[ny*NAV+nx]=1;
+ const dilated=LEGACY_AVOIDANCE?navGrid:new Uint8Array(NAV*NAV);
+ if(!LEGACY_AVOIDANCE){
+  for(let y=0;y<NAV;y++)for(let x=0;x<NAV;x++){
+   if(!navGrid[y*NAV+x])continue;
+   for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+    const nx=x+dx,ny=y+dy;
+    if(nx>=0&&ny>=0&&nx<NAV&&ny<NAV)dilated[ny*NAV+nx]=1;
+   }
   }
+  navGrid=dilated;
  }
- navGrid=dilated;
  navReachable=new Uint8Array(NAV*NAV);
  const origin=(typeof training!=='undefined'&&training)?spawnPoint:(ship||spawnPoint);
  if(!origin)return;
- const [sx,sy]=navCell(origin.x,origin.y);
+ let [sx,sy]=navCell(origin.x,origin.y);
+ if(navGrid[sy*NAV+sx]){
+  // Dilation can cover the spawn cell in narrow water; start reachability
+  // from the nearest free cell instead of declaring every goal unreachable.
+  let found=null;
+  for(let r=1;r<=6&&!found;r++)for(let dy=-r;dy<=r&&!found;dy++)for(let dx=-r;dx<=r;dx++){
+   if(Math.max(Math.abs(dx),Math.abs(dy))!==r)continue;
+   const nx=sx+dx,ny=sy+dy;
+   if(nx>=0&&ny>=0&&nx<NAV&&ny<NAV&&!navGrid[ny*NAV+nx]){found=[nx,ny];break}
+  }
+  if(!found)return;
+  [sx,sy]=found;
+ }
  const queue=[sy*NAV+sx];
- if(navGrid[queue[0]])return;
  navReachable[queue[0]]=1;
  for(let head=0;head<queue.length;head++){
   const id=queue[head],x=id%NAV,y=(id/NAV)|0;
@@ -588,8 +627,8 @@ el('mapCycle').onclick=()=>{
  el('maps').value=ids[(index+1)%ids.length];
  reset();
 };
-let training=false,trainAbort=false,trainStats=null,trainIndex=0,trainTotal=0,trainSaved=null,trainLog=[];
-function newTrainStats(){return{success:0,collision:0,stuck:0,timeout:0,nopath:0,successTime:0}}
+let training=false,trainAbort=false,trainStats=null,trainIndex=0,trainTotal=0,trainSaved=null,trainLog=[],trainDrawnAt=0;
+function newTrainStats(){return{success:0,collision:0,stuck:0,timeout:0,nopath:0,successTime:0,reversals:0}}
 function goalAllowed(x,y){
  if(collision(x,y,0)||!reachableWater(x,y))return false;
  for(let k=0;k<8;k++){
@@ -597,6 +636,19 @@ function goalAllowed(x,y){
   if(blocked(x+250*Math.cos(angle),y+250*Math.sin(angle)))return false;
  }
  return true;
+}
+function createEnemies(count=20){
+ const list=[];
+ for(let k=0;k<count;k++){
+  for(let attempt=0;attempt<200;attempt++){
+   const x=(.06+Math.random()*.88)*span,y=(.06+Math.random()*.88)*span;
+   const away=Math.hypot(x-spawnPoint.x,y-spawnPoint.y);
+   if(away<5000||away>12000||!reachableWater(x,y)||blocked(x,y))continue;
+   list.push({x,y,h:Math.random()*Math.PI*2});
+   break;
+  }
+ }
+ return list;
 }
 function randomTrainingGoal(){
  for(let k=0;k<200;k++){
@@ -611,9 +663,12 @@ function randomTrainingGoal(){
 function runTrainingEpisode(){
  ship={...spawnPoint,h:0,v:0,r:0,w:0};trail=[{x:ship.x,y:ship.y}];trailTime=0;simClock=0;
  gear=5;locked=0;avoidSide=0;auto=true;status='';playing=false;navGoal=null;navPath=null;resetAutoMemory();
+ enemies.length=0;
+ enemies.push(...createEnemies(20));
  let picked=null;
- for(let k=0;k<3&&!picked;k++){
-  const candidate=randomTrainingGoal();
+ const enemyTargets=enemies.map(item=>({x:item.x,y:item.y}));
+ for(let k=0;k<4&&!picked;k++){
+  const candidate=(enemyTargets.length?enemyTargets[Math.floor(Math.random()*enemyTargets.length)]:null)||randomTrainingGoal();
   if(!candidate)continue;
   const path=findPath(ship,candidate);
   if(path&&path.length){picked=candidate;navPath=path}
@@ -641,14 +696,14 @@ function runTrainingEpisode(){
     speedKn:Number((ship.v/.514444).toFixed(1)),rudder:Number(ship.r.toFixed(2)),
     blockedDirs,goalDistKm:Number((Math.hypot(goal.x-ship.x,goal.y-ship.y)/1000).toFixed(1)),
     seconds:Number((step*.2).toFixed(0)),lastCommands:record.route.slice(-6)};
-   trainStats.collision++;trainLog.push(record);return}
+   trainStats.collision++;trainStats.reversals++;trainLog.push(record);return}
   if(!auto){record.result='success';record.seconds=step*.2;trainStats.success++;trainStats.successTime+=step*.2;trainLog.push(record);return}
   if(step%25===0){
    const distance=Math.hypot(goal.x-ship.x,goal.y-ship.y);
    if(distance>lastDistance-1&&(ship.v/.514444)<0.5&&gear>=3)slowSeconds+=5;
    else slowSeconds=0;
    lastDistance=distance;
-   if(slowSeconds>=20){record.result='stuck';trainStats.stuck++;trainLog.push(record);return}
+   if(slowSeconds>=20){record.result='stuck';trainStats.stuck++;trainStats.reversals++;trainLog.push(record);return}
   }
  }
  record.result='timeout';trainStats.timeout++;trainLog.push(record);
@@ -663,6 +718,7 @@ function reportTraining(){
   `${trainIndex}/${trainTotal} 轮 · 成功 ${s.success} (${(s.success/done*100).toFixed(1)}%)`
   +` · 触岸 ${s.collision} · 卡住 ${s.stuck} · 超时 ${s.timeout} · 无路 ${s.nopath}`
   +` · 平均 ${(s.successTime/Math.max(1,s.success)).toFixed(0)} s`
+  +` · 需倒车 ${s.reversals}`
   +(lastCollision?`\n最近触岸：航向 ${lastCollision.collision.headingDeg}°、`
     +`${lastCollision.collision.speedKn} kn、舵 ${lastCollision.collision.rudder}、`
     +`岸线方向 [${lastCollision.collision.blockedDirs.join(',')}]°、`
@@ -685,7 +741,7 @@ function trainChunk(){
  while(trainIndex<trainTotal&&performance.now()-started<12){
   runTrainingEpisode();trainIndex++;
  }
- reportTraining();draw();
+ reportTraining();if(performance.now()-trainDrawnAt>400){trainDrawnAt=performance.now();draw();}
  if(trainIndex<trainTotal)setTimeout(trainChunk,0);
  else restoreAfterTraining();
 }
