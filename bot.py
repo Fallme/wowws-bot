@@ -45,6 +45,7 @@ from strategy.secondary_movement import (
     SecondaryMovementController,
     SecondaryMovementInput,
 )
+from strategy.trained_helm import TrainedHelm
 from strategy.route_planner import CoarseRoutePlanner
 from strategy.island_route import IslandRoutePlanner
 from strategy.helm_model import HelmModel, MapMotion, YawMotion
@@ -425,6 +426,7 @@ class BattleBot:
         )
         self.minimap_target_filter = ConsecutivePointFilter(match_radius=18)
         self.navigation_target_lock = NavigationTargetLock()
+        self.trained_helm = TrainedHelm(map_span_km=self.map_span_km)
         self.secondary_course = SecondaryCourse()
         self.arrow_heading_filter = ArrowHeadingFilter()
         self.pose_gate = PoseReacquisition()
@@ -841,6 +843,7 @@ class BattleBot:
         self.feedback.reset()
         self.minimap_target_filter.reset()
         self.navigation_target_lock.reset()
+        self.trained_helm.reset()
         self.secondary_course.reset()
         self.arrow_heading_filter.reset()
         self.pose_gate = PoseReacquisition()
@@ -1460,6 +1463,26 @@ class BattleBot:
             "地图匹配成功: %s（相似度 %.0f%%），采用固定岸线 %s 个；"
             "占领点仍按本局实时识别",
             match.name, match.score * 100, len(match.islands),
+        )
+
+    def _trained_helm_command(self, analysis: BattleAnalysis, now: float):
+        """Use the minimap-trained planner for normal closed-loop driving."""
+        if not self.generic_center_route_active:
+            return None
+        if analysis.player_pose_cached or analysis.torpedoes_incoming:
+            return None
+        if analysis.kinematic_avoidance_required:
+            return None
+        islands = self._battle_map_islands or analysis.minimap_islands
+        goal = analysis.navigation_target_normalized
+        if not islands or len(islands) < 3 or goal is None:
+            return None
+        return self.trained_helm.plan(
+            position=analysis.minimap_player_normalized,
+            heading=analysis.minimap_heading,
+            goal=goal,
+            islands=islands,
+            now=now,
         )
 
     def _kinematic_target_normalized(
@@ -3611,6 +3634,24 @@ class BattleBot:
         if local_detour and not analysis.torpedoes_incoming:
             command = replace(command, mode=MovementMode.AVOID_ISLAND, rudder=analysis.kinematic_rudder,
                               throttle=.5, reason="长航段暂不通，按净空验证结果半速打舵绕行")
+        elif command.mode not in {MovementMode.AVOID_ISLAND, MovementMode.EVADE,
+                                  MovementMode.SEPARATE, MovementMode.DISENGAGE}:
+            trained = self._trained_helm_command(analysis, now)
+            if trained is not None and not trained.arrived:
+                contact_km = (analysis.minimap_distance_km
+                              if analysis.minimap_distance_km is not None
+                              else analysis.target_distance_km)
+                reach = float(self.ship.get("secondary", {}).get("range", 11.4))
+                throttle = trained.throttle
+                if contact_km is not None and 0 < contact_km <= reach:
+                    throttle = min(throttle, .5)
+                command = replace(
+                    command,
+                    mode=MovementMode.APPROACH if throttle <= .5 else MovementMode.ROUTE_TRANSIT,
+                    throttle=throttle,
+                    rudder=trained.rudder,
+                    reason=trained.reason,
+                )
         if not self._recheck_delayed_helm(analysis, command.rudder if command.mode == MovementMode.AVOID_ISLAND else 0.):
             if not self._shore_hold:
                 self.last_movement_command = None
