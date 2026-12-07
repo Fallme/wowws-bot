@@ -66,10 +66,12 @@ function approachEnemy(){
   for(const e of [...enemies].sort((a,b)=>distanceTo(a)-distanceTo(b))){
    if(distanceTo(e)<=secondaryRange){activeEnemy=e;break}
    const heading=Math.atan2(ship.y-e.y,ship.x-e.x);
+   const approachRadius=Math.max(1000,secondaryRange*.9);
    let best=null;
    for(const offset of [0,30,-30,60,-60,90,-90,135,-135,180]){
     const angle=heading+offset*Math.PI/180;
-    const point={x:e.x+9500*Math.cos(angle),y:e.y+9500*Math.sin(angle)};
+    const point={x:e.x+approachRadius*Math.cos(angle),y:e.y+approachRadius*Math.sin(angle)};
+    if(Math.hypot(point.x-ship.x,point.y-ship.y)<600)continue;
     if(point.x<0||point.y<0||point.x>=span||point.y>=span||!goalAllowed(point.x,point.y))continue;
     const path=findPath(ship,point);
     if(!path?.length)continue;
@@ -337,6 +339,14 @@ function autoStep(){
  if(!goal)return;
  const goalDist=Math.hypot(goal.x-ship.x,goal.y-ship.y);
  if(goalDist<300){
+  if(!training&&!userGoal&&enemies.length){
+   // Reached the staging point but the contact is still outside secondary
+   // range (small ranges). Drop the point and let approachEnemy re-plan
+   // instead of reporting "arrived" and stopping the whole autopilot.
+   goal=null;navGoal=null;navPath=null;activeEnemy=null;resetAutoMemory();
+   status='到达接敌点，重新选择敌舰';
+   return;
+  }
   gear=1;auto=false;locked=0;
   if(!training&&userGoal&&enemies.length){
    userGoal=null;goal=null;navGoal=null;navPath=null;activeEnemy=null;resetAutoMemory();
