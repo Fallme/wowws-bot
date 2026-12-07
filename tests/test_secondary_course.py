@@ -129,6 +129,8 @@ def test_sailing_trial(reach,enemy_drift):
         if leg is None:
             assert tick == 0
             continue
+        if distance <= reach:
+            assert leg.throttle == .5
         sides.add(leg.side)
         plan = Vision.plan_kinematic_rudder((size,size),PlayerPose((x*size,y*size),(u,v)),
             tuple(c*size for c in leg.point),[],map_span_km=span,speed_knots=30,speed_scale=5.22,

@@ -86,29 +86,20 @@ class SecondaryCourse:
         if dist > reach + 4 and objective and _dot(objective,(ux,uy)) < .5:
             return None  # distant, off-route contact should not divert the ship from the cap
 
-        radius = min(8., reach*.90)
-        if dist >= reach:
+        radius = reach * .85
+        if dist > reach:
             # Give the lagged A/D helm time to establish the angle *before* entry.
             lead = min(2., max(.4,turn_lead_km))
             angle = 16. + 16.*min(1.,max(0.,(reach+4.-dist)/(4.-lead)))
             phase, throttle = "斜向接近", 1.
-        elif dist > radius:
-            angle = 90. - 58.*(dist-radius)/(reach-radius)
-            phase, throttle = "进入副炮射程", .75 if dist > (radius+reach)/2 else .5
         else:
-            # A constant 30° would keep closing until collision. Near station
-            # move across the contact; inside station open the range gradually.
-            angle = min(115., 90.+30.*(radius-dist)/max(radius*.4,.1))
-            phase, throttle = "侧向保距", .5
-        # A moving map marker can jitter across a threshold for several frames.
-        # Delay an upshift/downshift around the boundary, never the flank turn.
-        mid = (radius+reach)/2
-        band = min(.20, (reach-radius)/4)
-        if self.gear == 1. and dist >= reach-band:
-            throttle = 1.
-        elif self.gear == .75 and mid-band <= dist <= reach+band:
-            throttle = .75
-        elif self.gear == .5 and dist <= mid+band:
+            # Follow the tangent at station. Steer inward near the range
+            # boundary and open the distance gradually inside station.
+            angle = 90. - math.degrees(math.atan2(dist - radius, .18 * reach))
+            angle = min(115., angle)
+            phase = "进入副炮射程" if dist > radius else "侧向保距"
+            throttle = .5
+        if self.gear == .5 and dist <= reach + .2:
             throttle = .5
         a = math.radians(angle)
         leg_length = min(max(2.2, reach*.32),4.)/span

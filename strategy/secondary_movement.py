@@ -71,6 +71,7 @@ class SecondaryMovementInput:
     generic_fallback: bool = False
     crossed_center: bool = False
     yaw_rate: float | None = None
+    bow_near_shore: bool = False
 
 
 @dataclass(frozen=True)
@@ -404,6 +405,9 @@ class SecondaryMovementController:
             command = replace(command, throttle=0.5,
                               reason=command.reason + ("；已进圈，保持半速" if in_cap
                                                        else f"；接敌{distance:.1f}km，保持半速"))
+        if (state.bow_near_shore and command.mode == MovementMode.ROUTE_TRANSIT
+                and abs(command.rudder) >= .75 and command.throttle > .5):
+            command = replace(command, throttle=.5, reason="舰艏近岸且需大舵角，半速通过航段")
         return command
 
     def _plan(self, state: SecondaryMovementInput) -> MovementCommand:

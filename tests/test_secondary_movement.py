@@ -25,6 +25,16 @@ class SecondaryMovementTests(unittest.TestCase):
         values.update(overrides)
         return self.controller.plan(SecondaryMovementInput(**values))
 
+    def test_heavy_route_helm_slows_only_on_confirmed_near_shore(self):
+        for nearby, rudder, throttle in [(True, -1., .5), (True, 1., .5),
+                                         (False, 1., 1.), (True, .4, 1.)]:
+            with self.subTest(nearby=nearby, rudder=rudder):
+                command = self.plan(confirmed_cap=True, bow_near_shore=nearby,
+                                    kinematic_rudder=rudder)
+                self.assertEqual(command.mode, MovementMode.ROUTE_TRANSIT)
+                self.assertEqual(command.throttle, throttle)
+                self.assertEqual(command.rudder, rudder)
+
     def test_outside_capture_point_always_uses_full_speed(self):
         command = self.plan(elapsed=5, capture_point_bearing=0.22)
 

@@ -2365,7 +2365,8 @@ class BattleBot:
                                     predicted_enemy[1] * minimap.shape[0],
                                 ),
                             )
-                        if (pursue_enemies and analysis.coast_checked and not analysis.bow_near_shore
+                        if (not self.opening_autopilot_active and pursue_enemies
+                                and analysis.coast_checked and not analysis.bow_near_shore
                                 and analysis.contact_scan == "observed" and not analysis.navigation_blocked):
                             position = analysis.minimap_player_normalized
                             cap = next(((z["position"],z["radius"]) for z in self._battle_capture_zone_layout
@@ -2429,7 +2430,7 @@ class BattleBot:
                         if self.helm_model.held_rudder:
                             distance = analysis.minimap_distance_km
                             close = distance is not None and distance <= (
-                                11.0 if self.movement._contact_slowdown else 10.0
+                                self.movement.secondary_range_km + (1.0 if self.movement._contact_slowdown else 0.0)
                             )
                             held_options = {"held_steering": True, "throttle_fraction":
                                             .5 if analysis.navigation_blocked or self._recovery_waiting_for_pose else
@@ -3576,6 +3577,7 @@ class BattleBot:
                 route_arrived=analysis.route_arrived,
                 enemy_count=enemy_count,
                 torpedoes_incoming=analysis.torpedoes_incoming,
+                bow_near_shore=analysis.coast_checked and analysis.bow_near_shore,
                 island_distance=analysis.island_distance,
                 island_avoidance_rudder=analysis.island_avoidance_rudder,
                 kinematic_rudder=analysis.kinematic_rudder,
