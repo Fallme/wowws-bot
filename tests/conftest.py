@@ -14,6 +14,11 @@ def _no_telemetry(monkeypatch):
     monkeypatch.setenv("WOWS_TELEMETRY", "0")
 
 @pytest.fixture(autouse=True)
+def _no_ai_bridge(monkeypatch):
+    """Tests constructing BattleBot must not bind the AI tool port."""
+    monkeypatch.setenv("WOWS_AI_ENABLE", "0")
+
+@pytest.fixture(autouse=True)
 def _three_map_attempts(monkeypatch):
     """Tests pin the historic three M-map attempts; production uses six."""
     import main

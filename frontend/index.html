@@ -11,7 +11,7 @@
     <link rel="icon" href="/favicon.ico?v=20261105_1" sizes="any" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261105_1" />
     <link rel="manifest" href="/manifest.webmanifest?v=20261105_1" />
-    <link rel="stylesheet" href="/styles.css?v=20261206_trail" />
+    <link rel="stylesheet" href="/styles.css?v=20261208_ai" />
     <link rel="stylesheet" href="/custom_ship.css?v=20260927_2" />
     <link rel="stylesheet" href="/themes/base.css?v=20261101_1" />
     <script>
@@ -55,6 +55,22 @@
         </div>
         <div class="header-tools">
           <button type="button" class="update-chip" id="openHelm" aria-haspopup="dialog" aria-controls="helmDialog" title="打开海图试航">测试</button>
+          <div class="update-panel ai-panel" id="aiPanel">
+            <button type="button" class="update-chip ai-chip" id="aiChip" aria-haspopup="dialog" aria-expanded="false" title="AI 接管（默认隐藏，点开配置）">AI</button>
+            <div class="update-popover ai-popover" id="aiPopover" role="dialog" aria-label="AI 接管" hidden>
+              <div class="update-head"><strong>AI 接管</strong><button type="button" class="update-close" id="aiClose" aria-label="关闭">×</button></div>
+              <label class="ai-toggle"><input type="checkbox" id="aiObserve" /> <span>AI 观察：允许 AI 读取状态与截图</span></label>
+              <label class="ai-toggle"><input type="checkbox" id="aiOperate" /> <span>AI 操作：由 AI 接管驾驶、瞄准与开火（原驾驶逻辑停用）</span></label>
+              <p class="update-note" id="aiNote">默认关闭；关闭时原驾驶逻辑正常运行。</p>
+              <dl class="update-rows">
+                <div><dt>连接</dt><dd id="aiConn">未连接</dd></div>
+                <div><dt>心跳</dt><dd id="aiHeartbeat">—</dd></div>
+                <div><dt>最后工具</dt><dd id="aiLastTool">—</dd></div>
+                <div><dt>工具地址</dt><dd id="aiEndpoint">—</dd></div>
+              </dl>
+              <p class="update-note" id="aiFault"></p>
+            </div>
+          </div>
           <button type="button" class="update-chip exit-chip" id="exitProject" title="停止任务并退出控制台，释放端口">终止项目</button>
           <div class="update-panel" id="updatePanel">
             <button type="button" class="update-chip" id="updateChip" aria-haspopup="dialog" aria-expanded="false" title="检查更新">
@@ -211,7 +227,7 @@
       </section>
     </main>
     <script src="/minimap.js?v=20261206_trail" defer></script>
-    <div class="toast" id="toast" role="status"></div><script src="/update-panel.js?v=20261101_1" defer></script><script src="/theme-switcher.js?v=20261029_2" defer></script><script src="/preparation.js?v=20261205_1" defer></script><script src="/app.js?v=20261206_nobar" defer></script>
+    <div class="toast" id="toast" role="status"></div><script src="/update-panel.js?v=20261101_1" defer></script><script src="/theme-switcher.js?v=20261029_2" defer></script><script src="/preparation.js?v=20261205_1" defer></script><script src="/app.js?v=20261208_ai" defer></script>
   <dialog id="helmDialog" aria-label="海图试航" style="width:min(1100px,94vw);height:min(850px,92vh);padding:0;border:1px solid var(--line-2,#777);border-radius:9px;background:var(--surface,#fff)">
   <form method="dialog" style="height:40px;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-bottom:1px solid var(--line,#ddd);color:var(--ink,currentColor)"><strong>海图试航</strong><button type="submit" aria-label="关闭海图试航" title="关闭" style="width:28px;height:28px;padding:0;border:1px solid var(--line-2,#ccd1d2);border-radius:50%;background:var(--surface-2,#f4f5f6);color:inherit;font:20px/1 system-ui;cursor:pointer">×</button></form>
   <iframe title="模拟驾驶大地图" style="display:block;border:0;width:100%;height:calc(100% - 40px)"></iframe>

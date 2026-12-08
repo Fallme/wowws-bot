@@ -328,3 +328,9 @@ html[data-theme="classic"] #routeVisual .radar-zone.provisional{background:trans
 html[data-theme="classic"] #routeVisual .ship-marker{color:#f5f8f9!important;filter:drop-shadow(0 1px 2px #07191d)!important}
 html[data-theme="classic"] #routeVisual .ship-marker::before{background-color:#f5f8f9!important}
 html[data-theme="classic"] .radar-trail path{stroke:#8ef0dd!important}
+
+/* AI 接管配置（默认隐藏在小按钮后） */
+.ai-popover{min-width:340px;max-width:420px;}
+.ai-toggle{display:flex;gap:8px;align-items:flex-start;margin:8px 0;font-size:12px;line-height:1.5;cursor:pointer;color:inherit;}
+.ai-toggle input{margin:2px 0 0;flex:0 0 auto;accent-color:#c9a227;}
+.ai-toggle span{flex:1;}
