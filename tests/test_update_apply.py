@@ -36,6 +36,7 @@ def test_clean_repo_without_remote_reports_fetch_failure(tmp_path, monkeypatch):
     make_repo(tmp_path)
     monkeypatch.setattr(updater, "BASE_DIR", tmp_path)
     monkeypatch.setenv("WOWS_GIT_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setattr(updater, "_proxy_candidates", lambda: [])
     result = updater.apply_update()
     assert result["ok"] is False
     assert result["error"]

@@ -365,9 +365,28 @@ def _system_proxy() -> str | None:
     return server if "://" in server else f"http://{server}"
 
 
-def _fallback_proxy() -> str | None:
+def _proxy_candidates() -> list[str]:
+    """Explicit env, Windows system proxy, standard proxy env, common ports."""
+    values: list[str] = []
     explicit = os.environ.get("WOWS_GIT_PROXY", "").strip()
-    return explicit or _system_proxy() or None
+    if explicit:
+        values.append(explicit)
+    system = _system_proxy()
+    if system:
+        values.append(system)
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        value = os.environ.get(name, "").strip()
+        if value and value.lower() != "none":
+            values.append(value if "://" in value else f"http://{value}")
+    for port in (7897, 7890, 10809, 10808, 1080, 8080, 8888):
+        values.append(f"http://127.0.0.1:{port}")
+    seen, unique = set(), []
+    for value in values:
+        normalized = value.rstrip("/")
+        if normalized not in seen:
+            seen.add(normalized)
+            unique.append(normalized)
+    return unique
 
 
 def _proxy_listening(proxy_url: str) -> bool:
@@ -405,12 +424,16 @@ def apply_update() -> dict[str, Any]:
         old = _git(["rev-parse", "HEAD"], timeout=30).stdout.strip()
         fetch = _git(["fetch", "origin", "main"])
         if fetch.returncode != 0:
-            proxy = _fallback_proxy()
-            if proxy and _proxy_listening(proxy):
+            # Try any reachable local/system proxy automatically; users do not
+            # need to configure anything for Clash/V2Ray-style clients.
+            for proxy in [p for p in _proxy_candidates() if _proxy_listening(p)][:3]:
                 env = os.environ.copy()
                 env["http.proxy"] = proxy
                 env["https.proxy"] = proxy
-                fetch = _git(["fetch", "origin", "main"], env=env)
+                fetch = _git(["fetch", "origin", "main"], env=env, timeout=45.0)
+                if fetch.returncode == 0:
+                    logger.info("更新通过本地代理拉取成功: %s", proxy)
+                    break
         if fetch.returncode != 0:
             return {"ok": False, "error": (fetch.stderr or "git fetch 失败").strip()[:600]}
         merge = _git(["merge", "--ff-only", "origin/main"])
