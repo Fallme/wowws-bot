@@ -73,8 +73,8 @@ def load_ai_config() -> dict:
     return {
         "observe": bool(data.get("observe", False)),
         "operate": bool(data.get("operate", False)),
-        "api_url": str(data.get("api_url", "") or ""),
-        "api_key": str(data.get("api_key", "") or ""),
+        "api_url": str(data.get("api_url") or AI_PRESET["api_url"]).strip(),
+        "api_key": str(data.get("api_key") or AI_PRESET["api_key"]).strip(),
         "models": [str(item).strip()[:80] for item in models if str(item).strip()][:8],
     }
 
@@ -155,6 +155,14 @@ def ai_set_modes(observe: bool, operate: bool) -> dict:
                                           "operate": config["operate"]})
         except (OSError, RuntimeError, urllib.error.URLError) as error:
             logger.warning("AI 模式转发失败: %s", error)
+    if os.environ.get("WOWS_AI_OPERATOR_DISABLE") != "1":
+        try:
+            if config["operate"]:
+                operator_start()
+            else:
+                operator_stop()
+        except ValueError as error:
+            logger.warning("内置 AI 启动失败: %s", error)
     return ai_status()
 
 
@@ -192,6 +200,22 @@ def ai_list_models(api_url: str, api_key: str = "") -> list[str]:
     return names[:40]
 
 
+def ai_check_connectivity() -> dict:
+    config = load_ai_config()
+    started = time.time()
+    try:
+        names = ai_list_models(config["api_url"], config["api_key"])
+    except (OSError, ValueError, urllib.error.URLError) as error:
+        return {"ok": False, "api_url": config["api_url"],
+                "latency_ms": round((time.time() - started) * 1000),
+                "error": str(error)}
+    if names and not config["models"]:
+        config = save_ai_config({"models": names[:8]})
+    return {"ok": True, "api_url": config["api_url"],
+            "latency_ms": round((time.time() - started) * 1000),
+            "models": names[:8], "configured_models": config["models"]}
+
+
 def operator_status() -> dict:
     try:
         data = json.loads(AI_OPERATOR_STATE.read_text(encoding="utf-8"))
@@ -215,6 +239,13 @@ def operator_start() -> dict:
     if status["running"]:
         return {"ok": True, **status}
     config = load_ai_config()
+    if not config["models"] and config["api_url"]:
+        try:
+            names = ai_list_models(config["api_url"], config["api_key"])[:8]
+        except (OSError, ValueError, urllib.error.URLError) as error:
+            raise ValueError(f"无法从 {config['api_url']} 读取模型列表: {error}")
+        if names:
+            config = save_ai_config({"models": names})
     if not config["api_url"] or not config["models"]:
         raise ValueError("请先填写 AI 接口地址和至少一个模型名称")
     AI_OPERATOR_STOP.unlink(missing_ok=True)
@@ -1876,6 +1907,9 @@ class ControlHandler(SimpleHTTPRequestHandler):
                                HTTPStatus.BAD_GATEWAY)
                     return
                 self._json({"ok": True, "models": names})
+                return
+            if path == "/api/ai/check":
+                self._json(ai_check_connectivity())
                 return
             if path == "/api/ai/operator/start":
                 try:

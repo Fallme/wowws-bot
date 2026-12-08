@@ -17,6 +17,7 @@ def _no_telemetry(monkeypatch):
 def _no_ai_bridge(monkeypatch):
     """Tests constructing BattleBot must not bind the AI tool port."""
     monkeypatch.setenv("WOWS_AI_ENABLE", "0")
+    monkeypatch.setenv("WOWS_AI_OPERATOR_DISABLE", "1")
 
 @pytest.fixture(autouse=True)
 def _three_map_attempts(monkeypatch):

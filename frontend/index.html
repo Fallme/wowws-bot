@@ -11,7 +11,7 @@
     <link rel="icon" href="/favicon.ico?v=20261105_1" sizes="any" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261105_1" />
     <link rel="manifest" href="/manifest.webmanifest?v=20261105_1" />
-    <link rel="stylesheet" href="/styles.css?v=20261208_ai4" />
+    <link rel="stylesheet" href="/styles.css?v=20261208_ai7" />
     <link rel="stylesheet" href="/custom_ship.css?v=20260927_2" />
     <link rel="stylesheet" href="/themes/base.css?v=20261101_1" />
     <script>
@@ -59,24 +59,19 @@
             <button type="button" class="update-chip ai-chip" id="aiChip" aria-haspopup="dialog" aria-expanded="false" title="AI 接管（默认隐藏，点开配置）">AI</button>
             <div class="update-popover ai-popover" id="aiPopover" role="dialog" aria-label="AI 接管" hidden>
               <div class="update-head"><strong>AI 接管</strong><button type="button" class="update-close" id="aiClose" aria-label="关闭">×</button></div>
+              <p class="ai-warning">功能测试中：AI 可能误操作，请随时关闭；关闭后立即恢复原驾驶逻辑。</p>
               <label class="ai-toggle"><input type="checkbox" id="aiObserve" /> <span>AI 观察：允许 AI 读取状态与截图</span></label>
               <label class="ai-toggle"><input type="checkbox" id="aiOperate" /> <span>AI 操作：由 AI 接管驾驶、瞄准与开火（原驾驶逻辑停用）</span></label>
               <div class="ai-fields">
-                <label>AI 接口地址<input type="url" id="aiApiUrl" placeholder="https://api.example.com/v1" autocomplete="off" /></label>
+                <label>AI 接口地址<input type="url" id="aiApiUrl" placeholder="http://127.0.0.1:8080/v1" autocomplete="off" /></label>
                 <label>API Key<input type="password" id="aiApiKey" placeholder="留空则保留已保存的 Key" autocomplete="new-password" /></label>
                 <label>模型名称<input type="text" id="aiModels" placeholder="多个模型用逗号分隔，如 glm-4v, qwen-vl-max" autocomplete="off" /></label>
-                <button type="button" class="update-check" id="aiSaveConfig">保存 AI 配置</button>
-                <button type="button" class="update-check" id="aiDisable">关闭 AI（恢复原驾驶）</button>
               </div>
-              <div class="ai-actions">
-                <button type="button" class="update-check" id="aiPreset">DeepSeek Harness 预设</button>
-                <button type="button" class="update-check" id="aiFetchModels">读取模型</button>
-                <button type="button" class="update-check" id="aiOperatorStart">启动内置 AI</button>
-                <button type="button" class="update-check" id="aiOperatorStop">停止内置 AI</button>
-              </div>
+              <div class="ai-actions"><button type="button" class="update-check" id="aiCheck">检查连通性</button></div>
+              <p class="update-note" id="aiCheckResult">尚未检查</p>
+              <p class="update-note" id="aiNote">默认关闭；开启「AI 操作」会自动启动内置 AI。</p>
               <p class="update-note" id="aiOperator">内置 AI：未运行</p>
               <pre class="ai-operator-log" id="aiOperatorLog" hidden></pre>
-              <p class="update-note" id="aiNote">默认关闭；关闭时原驾驶逻辑正常运行。</p>
               <dl class="update-rows">
                 <div><dt>连接</dt><dd id="aiConn">未连接</dd></div>
                 <div><dt>心跳</dt><dd id="aiHeartbeat">—</dd></div>
@@ -242,7 +237,7 @@
       </section>
     </main>
     <script src="/minimap.js?v=20261206_trail" defer></script>
-    <div class="toast" id="toast" role="status"></div><script src="/update-panel.js?v=20261101_1" defer></script><script src="/theme-switcher.js?v=20261029_2" defer></script><script src="/preparation.js?v=20261205_1" defer></script><script src="/app.js?v=20261208_ai4" defer></script>
+    <div class="toast" id="toast" role="status"></div><script src="/update-panel.js?v=20261101_1" defer></script><script src="/theme-switcher.js?v=20261029_2" defer></script><script src="/preparation.js?v=20261205_1" defer></script><script src="/app.js?v=20261208_ai7" defer></script>
   <dialog id="helmDialog" aria-label="海图试航" style="width:min(1100px,94vw);height:min(850px,92vh);padding:0;border:1px solid var(--line-2,#777);border-radius:9px;background:var(--surface,#fff)">
   <form method="dialog" style="height:40px;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-bottom:1px solid var(--line,#ddd);color:var(--ink,currentColor)"><strong>海图试航</strong><button type="submit" aria-label="关闭海图试航" title="关闭" style="width:28px;height:28px;padding:0;border:1px solid var(--line-2,#ccd1d2);border-radius:50%;background:var(--surface-2,#f4f5f6);color:inherit;font:20px/1 system-ui;cursor:pointer">×</button></form>
   <iframe title="模拟驾驶大地图" style="display:block;border:0;width:100%;height:calc(100% - 40px)"></iframe>

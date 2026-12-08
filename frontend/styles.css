@@ -343,3 +343,5 @@ html[data-theme="classic"] .radar-trail path{stroke:#8ef0dd!important}
 
 .ai-actions{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0;}
 .ai-operator-log{max-height:120px;overflow:auto;margin:6px 0 0;padding:6px 8px;border-radius:8px;background:rgba(127,127,127,.12);font-size:10px;line-height:1.45;white-space:pre-wrap;}
+
+.ai-warning{margin:6px 0 8px;padding:8px 10px;border-radius:8px;font-size:11px;line-height:1.45;background:rgba(201,162,39,.14);border:1px solid rgba(201,162,39,.38);}

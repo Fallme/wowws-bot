@@ -116,6 +116,42 @@ def test_operator_start_requires_endpoint_and_model(monkeypatch, tmp_path):
     try:
         control_server.operator_start()
     except ValueError as error:
-        assert "接口地址" in str(error)
+        assert "模型" in str(error) or "接口地址" in str(error)
     else:
         raise AssertionError("expected ValueError")
+
+
+def test_connectivity_check_reports_models_and_saves_them(monkeypatch, tmp_path):
+    import json as json_module
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    config_path = tmp_path / "ai_config.json"
+    monkeypatch.setattr(control_server, "AI_CONFIG_PATH", config_path)
+    control_server.save_ai_config({"api_url": "http://127.0.0.1:1/v1", "models": []})
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            body = json_module.dumps({"data": [{"id": "local-model"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        control_server.save_ai_config({
+            "api_url": f"http://127.0.0.1:{server.server_address[1]}/v1",
+            "models": [],
+        })
+        result = control_server.ai_check_connectivity()
+        assert result["ok"] is True
+        assert result["models"] == ["local-model"]
+        assert control_server.load_ai_config()["models"] == ["local-model"]
+    finally:
+        server.shutdown()
