@@ -35,11 +35,11 @@ TOOL_SCHEMA = [
      "inputSchema": {"type": "object", "required": ["throttle", "rudder"], "properties": {
          "throttle": {"type": "number", "minimum": 0, "maximum": 1},
          "rudder": {"type": "number", "minimum": -1, "maximum": 1},
-         "hold_ms": {"type": "integer", "minimum": 100, "maximum": 1500}}}},
+         "hold_ms": {"type": "integer", "minimum": 100, "maximum": 3000}}}},
     {"name": "aim_relative", "description": "Move the camera by a bounded relative mouse step.",
      "inputSchema": {"type": "object", "required": ["dx", "dy"], "properties": {
-         "dx": {"type": "integer", "minimum": -400, "maximum": 400},
-         "dy": {"type": "integer", "minimum": -400, "maximum": 400}}}},
+         "dx": {"type": "integer", "minimum": -800, "maximum": 800},
+         "dy": {"type": "integer", "minimum": -800, "maximum": 800}}}},
     {"name": "select_weapon", "description": "Select main battery or torpedoes.",
      "inputSchema": {"type": "object", "required": ["weapon"], "properties": {
          "weapon": {"type": "string", "enum": ["main", "torpedo"]}}}},
@@ -82,12 +82,12 @@ class AISession:
     bot: object
     token: str = ""
     port: int = 8898
-    lease_seconds: float = 2.5
-    disarm_seconds: float = 15.0
+    lease_seconds: float = 6.0
+    disarm_seconds: float = 30.0
     _lock: threading.RLock = field(default_factory=threading.RLock)
     _observe: bool = False
     _operate: bool = False
-    _queue: deque = field(default_factory=lambda: deque(maxlen=32))
+    _queue: deque = field(default_factory=lambda: deque(maxlen=64))
     _state: dict = field(default_factory=dict)
     _frame: np.ndarray | None = None
     _frame_seq: int = 0
@@ -248,7 +248,7 @@ class AISession:
                 return {"ok": False, "code": "lease_expired", "error": "AI heartbeat expired"}
             self._rate_times.append(now)
             recent = [stamp for stamp in self._rate_times if now - stamp <= 1.0]
-            if len(recent) > 8:
+            if len(recent) > 20:
                 return {"ok": False, "code": "rate_limited", "error": "too many commands"}
             self._queue.append(AICommand(name, normalized, now))
         return {"ok": True, "queued": len(self._queue)}
@@ -271,10 +271,10 @@ class AISession:
             if isinstance(hold, bool) or not isinstance(hold, (int, float)) or not math.isfinite(float(hold)):
                 raise ValueError("invalid hold_ms")
             return {"throttle": throttle, "rudder": rudder,
-                    "hold_ms": int(_clamp(float(hold), 100, 1500))}
+                    "hold_ms": int(_clamp(float(hold), 100, 3000))}
         if name == "aim_relative":
-            return {"dx": int(_clamp(_number(args, "dx"), -400, 400)),
-                    "dy": int(_clamp(_number(args, "dy"), -400, 400))}
+            return {"dx": int(_clamp(_number(args, "dx"), -800, 800)),
+                    "dy": int(_clamp(_number(args, "dy"), -800, 800))}
         if name == "select_weapon":
             weapon = str(args.get("weapon", ""))
             if weapon not in {"main", "torpedo"}:
@@ -314,7 +314,7 @@ class AISession:
             self._fault = ""
             commands = list(self._queue)
             self._queue.clear()
-        for command in commands[:8]:
+        for command in commands[:16]:
             try:
                 self._apply(command, now)
                 logger.info("AI 工具 %s", command.name)

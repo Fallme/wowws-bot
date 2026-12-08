@@ -94,7 +94,7 @@ def test_expired_lease_stops_the_ship_and_disarms(monkeypatch, tmp_path):
     session.tick(analysis, base + 10.0)  # stale: hold, centre rudder
     assert gamepad.moves[-1][1] == 0.0
     assert session.operate is True
-    assert session.tick(analysis, base + 20.0) is False
+    assert session.tick(analysis, base + 40.0) is False
     assert session.operate is False
     assert session.status()["fault"]
 
