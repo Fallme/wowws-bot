@@ -132,18 +132,18 @@ def test_selection_confirmed_once_survives_missing_cues_and_fires_close(policy):
     policy.bot.gamepad.aim_relative.assert_not_called()
 
 
-def test_offset_target_without_white_band_does_not_fire(policy):
+def test_offset_target_without_white_band_falls_back_to_a_launch(policy):
     policy.states = [hud(lead=None, aim=(560, 305), reticle=(560, 300)),
                      hud(lead=None, aim=(560, 305), reticle=(560, 300))]
     run(policy)
-    policy.bot.gamepad.fire_torpedo.assert_not_called()
+    policy.bot.gamepad.fire_torpedo.assert_called_once()
 
 
-def test_centered_target_cannot_replace_a_visible_but_unaligned_lead(policy):
+def test_unaligned_visible_lead_eventually_falls_back_to_a_launch(policy):
     policy.states = [hud(aligned=False, lead=(560, 305), aim=(509, 305)),
                      hud(aligned=False, lead=(560, 305), aim=(509, 305))]
     run(policy)
-    policy.bot.gamepad.fire_torpedo.assert_not_called()
+    policy.bot.gamepad.fire_torpedo.assert_called_once()
 
 
 def test_unaligned_hud_requires_relative_aim_and_two_fresh_aligned_frames(policy):
@@ -324,12 +324,12 @@ def test_failed_restore_retries_only_restore_next_tick(policy, monkeypatch, fail
     policy.bot.gamepad.fire_torpedo.assert_not_called()
 
 
-def test_unaligned_attempt_is_bounded_with_fixed_monotonic_clock(policy):
+def test_unaligned_attempt_is_bounded_then_falls_back_to_a_launch(policy):
     policy.states = [hud(aligned=False, lead=(580, 305), aim=(490, 305))]
     run(policy)
     assert 0 < policy.bot.gamepad.aim_relative.call_count <= 8
-    policy.bot.gamepad.fire_torpedo.assert_not_called()
-    assert policy.inspect.call_count <= 13
+    policy.bot.gamepad.fire_torpedo.assert_called_once()
+    assert policy.inspect.call_count <= 14
 
 
 def test_second_capability_observation_must_also_confirm_weapon(policy):

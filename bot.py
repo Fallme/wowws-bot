@@ -4633,6 +4633,45 @@ class BattleBot:
             previous_error = None
             worsening = 0
             moves = 0
+            last_status = None
+            def fire_visual(status, frame, why):
+                nonlocal fired, last_frame, cancel_reason
+                if self._torpedo_paused():
+                    cancel_reason = "intervention"
+                    return False
+                rect = get_client_rect(self.hwnd)
+                if (rect["width"], rect["height"]) != size:
+                    cancel_reason = "client_resized"
+                    return False
+                record(frame, "before", aligned="visual", firing=True)
+                cancel_reason = "fire_input_cancelled"
+                if (not self._torpedo_input_allowed(size, deadline)
+                        or self.gamepad.fire_torpedo() is False):
+                    return False
+                fired = True
+                self._last_torpedo_release = time.monotonic()
+                self.last_torpedo = self._last_torpedo_release
+                self.events.publish(
+                    "torpedo.launch_attempt", target_distance_km=distance,
+                    lead_point=None, aim_point=None, alignment_error_px=None,
+                )
+                logger.info("鱼雷%s已派发：距离 %.1fkm", why, distance)
+                time.sleep(.2)
+                after = self._torpedo_frame(size)
+                last_frame = after
+                if after is not None:
+                    cooldown = self._read_torpedo_receipt(after, status)
+                    record(after, "after", fired=True,
+                           confirmed=(cooldown or 0) > 0, cooldown=cooldown)
+                    if (cooldown or 0) > 0:
+                        self.events.publish("torpedo.launch_confirmed",
+                                            cooldown_seconds=cooldown)
+                    else:
+                        self._torpedo_receipt = PendingLaunchReceipt(
+                            status, size, self._torpedo_frame_captured_at,
+                            time.monotonic() + 18.)
+                        logger.info("鱼雷发射输入已派发，装填反馈未确认；等待下次 HUD 复核")
+                return True
             for _ in range(12):
                 # Saving the previous frame here cannot age the input proof
                 # of the next capture, and bounds memory/disk backlog so HP
@@ -4668,6 +4707,7 @@ class BattleBot:
                     return
                 target, distance = observed
                 status = inspect_torpedo_hud(frame, before, target, backend)
+                last_status = status
                 if time.monotonic() > deadline:
                     cancel_reason = "alignment_timeout"
                     break
@@ -4806,41 +4846,7 @@ class BattleBot:
                         # longer shots still require the prediction geometry.
                         visual_km = float(self.strategy.get("torpedo_visual_fire_km", 3.0))
                         if locked and visual_km > 0 and distance is not None and distance <= visual_km:
-                            if self._torpedo_paused():
-                                cancel_reason = "intervention"
-                                return
-                            rect = get_client_rect(self.hwnd)
-                            if (rect["width"], rect["height"]) != size:
-                                cancel_reason = "client_resized"
-                                return
-                            record(frame, "before", aligned="visual", firing=True)
-                            cancel_reason = "fire_input_cancelled"
-                            if (not self._torpedo_input_allowed(size, deadline)
-                                    or self.gamepad.fire_torpedo() is False):
-                                return
-                            fired = True
-                            self._last_torpedo_release = time.monotonic()
-                            self.last_torpedo = self._last_torpedo_release
-                            self.events.publish(
-                                "torpedo.launch_attempt", target_distance_km=distance,
-                                lead_point=None, aim_point=None, alignment_error_px=None,
-                            )
-                            logger.info("鱼雷近距离直射已派发：距离 %.1fkm（无白线预测）", distance)
-                            time.sleep(.2)
-                            after = self._torpedo_frame(size)
-                            last_frame = after
-                            if after is not None:
-                                cooldown = self._read_torpedo_receipt(after, status)
-                                record(after, "after", fired=True,
-                                       confirmed=(cooldown or 0) > 0, cooldown=cooldown)
-                                if (cooldown or 0) > 0:
-                                    self.events.publish("torpedo.launch_confirmed",
-                                                        cooldown_seconds=cooldown)
-                                else:
-                                    self._torpedo_receipt = PendingLaunchReceipt(
-                                        status, size, self._torpedo_frame_captured_at,
-                                        time.monotonic() + 18.)
-                                    logger.info("鱼雷直射输入已派发，装填反馈未确认；等待下次 HUD 复核")
+                            fire_visual(status, frame, "近距离直射")
                             return
                         time.sleep(.18)
                         continue
@@ -4863,7 +4869,19 @@ class BattleBot:
                 cancel_reason = ("bearing_unavailable"
                                  if getattr(status, "bearing_available", True) is False
                                  else "alignment_observation_limit")
-            logger.info("鱼雷瞄准未在限时内连续对齐，本次取消发射")
+            if (not fired and selection_confirmed and last_status is not None
+                    and last_status.bearing_available
+                    and distance is not None and minimum <= distance <= maximum
+                    and distance <= float(self.strategy.get("torpedo_visual_fire_km", 3.0))
+                    and cancel_reason in {"alignment_timeout", "alignment_step_limit",
+                                          "alignment_observation_limit",
+                                          "alignment_not_converging"}):
+                # Last-resort shot: the user's fallback is to launch rather
+                # than stand down when the white line cannot be measured.
+                logger.info("鱼雷对齐未完成（%s），兜底发射", cancel_reason)
+                fire_visual(last_status, last_frame if last_frame is not None else before, "兜底")
+            if not fired:
+                logger.info("鱼雷瞄准未在限时内连续对齐，本次取消发射")
         except Exception:
             cancel_reason = "recognition_or_input_failed"
             logger.exception("鱼雷瞄准检查失败；本次不再尝试发射")

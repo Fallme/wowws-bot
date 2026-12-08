@@ -33,14 +33,14 @@ def test_intervening_improvement_resets_the_consecutive_worsening_count(policy):
     assert cancel_reason(policy) is None
 
 
-def test_two_consecutive_worsening_frames_still_cancel_without_firing(policy):
+def test_two_consecutive_worsening_frames_fall_back_to_a_launch(policy):
     policy.states = [alignment(error) for error in (100, 110, 120)]
 
     policy.bot._try_torpedo_attack(analysis(), 1000)
 
     assert policy.bot.gamepad.aim_relative.call_count == 2
-    policy.bot.gamepad.fire_torpedo.assert_not_called()
-    assert cancel_reason(policy) == "alignment_not_converging"
+    policy.bot.gamepad.fire_torpedo.assert_called_once()
+    assert cancel_reason(policy) is None
 
 
 def test_a_plateau_below_the_worsening_threshold_breaks_the_sequence(policy):
@@ -71,15 +71,8 @@ def test_orange_frame_clears_the_first_green_fire_proof(policy):
     assert cancel_reason(policy) is None
 
 
-@pytest.mark.parametrize("bearing,reason", [
-    (False, "bearing_unavailable"), (True, "alignment_observation_limit"),
-])
-def test_twelve_nonfiring_observations_do_not_report_a_valid_target_as_lost(policy, bearing, reason):
-    # The axes can share one screen height while their sector directions still
-    # differ, or a geometrically aligned bearing can remain orange/unavailable.
-    status = alignment(0, bearing=bearing)
-    if bearing:
-        status = replace(status, alignment_error_degrees=3)
+def test_twelve_bearing_unavailable_observations_do_not_fire(policy):
+    status = alignment(0, bearing=False)
     policy.states = [status]
 
     policy.bot._try_torpedo_attack(analysis(), 1000)
@@ -87,7 +80,19 @@ def test_twelve_nonfiring_observations_do_not_report_a_valid_target_as_lost(poli
     assert policy.inspect.call_count == 12
     policy.bot.gamepad.aim_relative.assert_not_called()
     policy.bot.gamepad.fire_torpedo.assert_not_called()
-    assert cancel_reason(policy) == reason
+    assert cancel_reason(policy) == "bearing_unavailable"
+
+
+def test_twelve_nonfiring_observations_fall_back_to_a_launch(policy):
+    # A geometrically aligned bearing whose sector direction never converges
+    # still gets the last-resort shot once the observation budget runs out.
+    policy.states = [replace(alignment(0), alignment_error_degrees=3)]
+
+    policy.bot._try_torpedo_attack(analysis(), 1000)
+
+    assert policy.inspect.call_count == 13
+    policy.bot.gamepad.fire_torpedo.assert_called_once()
+    assert cancel_reason(policy) is None
 
 
 def test_total_deadline_remains_independent_of_each_fresh_three_second_frame(policy, monkeypatch):
