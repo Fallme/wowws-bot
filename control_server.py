@@ -60,6 +60,28 @@ AI_PRESET = {
     "models": [],
 }
 AI_SAMPLE_DIR = BASE_DIR / "assets" / "ai_samples"
+AUTO_UPDATE_LOCK = threading.Lock()
+AUTO_UPDATE_STATE: dict = {"started": False, "result": None}
+
+
+def start_auto_update() -> bool:
+    with AUTO_UPDATE_LOCK:
+        if AUTO_UPDATE_STATE["started"]:
+            return False
+        AUTO_UPDATE_STATE["started"] = True
+        AUTO_UPDATE_STATE["result"] = None
+
+    def run():
+        try:
+            AUTO_UPDATE_STATE["result"] = updater.apply_update()
+        except Exception as error:  # noqa: BLE001
+            AUTO_UPDATE_STATE["result"] = {"ok": False, "error": str(error)}
+        finally:
+            with AUTO_UPDATE_LOCK:
+                AUTO_UPDATE_STATE["started"] = False
+
+    threading.Thread(target=run, name="auto-update", daemon=True).start()
+    return True
 
 
 def load_ai_config() -> dict:
@@ -2063,10 +2085,17 @@ class ControlHandler(SimpleHTTPRequestHandler):
                 "1", "true", "yes", "on",
             }
             try:
-                self._json(updater.check_for_updates(force=refresh))
+                result = updater.check_for_updates(force=refresh)
             except Exception as error:
                 logger.warning("更新检查失败: %s", error)
                 self._json({"error": str(error)})
+                return
+            result["prefs"] = updater.update_prefs()
+            result["auto_update"] = dict(AUTO_UPDATE_STATE)
+            if (result.get("update_available") and result["prefs"].get("auto_pull")
+                    and not RUNNER.status().get("running")):
+                result["auto_update"]["scheduled"] = start_auto_update()
+            self._json(result)
             return
         if path == "/api/screenshots":
             self._json(screenshot_storage_status())
@@ -2083,6 +2112,22 @@ class ControlHandler(SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             payload = self._payload()
+            if path == "/api/update/prefs":
+                try:
+                    prefs = updater.set_update_prefs(bool(payload.get("auto_pull")))
+                except OSError as error:
+                    self._json({"ok": False, "error": str(error)},
+                               HTTPStatus.BAD_REQUEST)
+                    return
+                self._json({"ok": True, **prefs})
+                return
+            if path == "/api/update/apply":
+                if RUNNER.status().get("running"):
+                    self._json({"ok": False, "error": "有任务正在运行，请先终止任务再更新"},
+                               HTTPStatus.CONFLICT)
+                    return
+                self._json(updater.apply_update())
+                return
             if path == "/api/ai/mode":
                 observe = payload.get("observe")
                 operate = payload.get("operate")

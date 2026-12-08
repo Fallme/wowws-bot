@@ -1,0 +1,41 @@
+"""Safe auto-update: refuse non-git, dirty trees and unreachable remotes."""
+import subprocess
+
+from core import updater
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args],
+                          capture_output=True, text=True)
+
+
+def make_repo(path):
+    git(path, "init", "-q")
+    git(path, "config", "user.email", "test@example.com")
+    git(path, "config", "user.name", "Test")
+    (path / "VERSION").write_text("1.0.0\n", encoding="utf-8")
+    git(path, "add", "VERSION")
+    git(path, "commit", "-q", "-m", "init")
+
+
+def test_non_git_directory_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(updater, "BASE_DIR", tmp_path)
+    result = updater.apply_update()
+    assert result["ok"] is False and "git" in result["error"]
+
+
+def test_dirty_working_tree_is_refused(tmp_path, monkeypatch):
+    make_repo(tmp_path)
+    (tmp_path / "VERSION").write_text("1.0.1\n", encoding="utf-8")
+    monkeypatch.setattr(updater, "BASE_DIR", tmp_path)
+    result = updater.apply_update()
+    assert result["ok"] is False and "未提交" in result["error"]
+
+
+def test_clean_repo_without_remote_reports_fetch_failure(tmp_path, monkeypatch):
+    make_repo(tmp_path)
+    monkeypatch.setattr(updater, "BASE_DIR", tmp_path)
+    monkeypatch.setenv("WOWS_GIT_PROXY", "http://127.0.0.1:9")
+    result = updater.apply_update()
+    assert result["ok"] is False
+    assert result["error"]

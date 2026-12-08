@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import sqlite3
+import subprocess
 import threading
 import time
 import urllib.error
@@ -24,6 +25,7 @@ VERSION_PATH = BASE_DIR / "VERSION"
 STATUS_PATH = DATA_DIR / "update_status.json"
 INSTALL_ID_PATH = DATA_DIR / "install_id"
 HEARTBEAT_STAMP_PATH = DATA_DIR / "heartbeat.json"
+UPDATE_PREFS_PATH = DATA_DIR / "update_prefs.json"
 DEFAULT_HEARTBEAT_URL = "https://aimemo.online/wows-telemetry/heartbeat"
 DEFAULT_STATS_URL = "https://aimemo.online/wows-telemetry/stats"
 DEFAULT_REPO = "Fallme/wowws-bot"
@@ -322,6 +324,63 @@ def _collect(force: bool) -> dict[str, Any]:
     }
     _write_json(STATUS_PATH, {**payload, "cached": False})
     return payload
+
+
+def update_prefs() -> dict[str, Any]:
+    data = _read_json(UPDATE_PREFS_PATH)
+    return {"auto_pull": bool(data.get("auto_pull", False))}
+
+
+def set_update_prefs(auto_pull: bool) -> dict[str, Any]:
+    prefs = {"auto_pull": bool(auto_pull)}
+    _write_json(UPDATE_PREFS_PATH, prefs)
+    return prefs
+
+
+def _git(args: list[str], *, env=None, timeout: float = 120.0):
+    return subprocess.run(["git", "-C", str(BASE_DIR), *args],
+                          capture_output=True, text=True, timeout=timeout,
+                          env=env)
+
+
+def apply_update() -> dict[str, Any]:
+    """Fast-forward the checkout to origin/main. Refuses dirty/ahead trees."""
+    if not (BASE_DIR / ".git").exists():
+        return {"ok": False, "error": "当前安装不是 git 仓库，无法自动更新"}
+    try:
+        status = _git(["status", "--porcelain"], timeout=30)
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"ok": False, "error": f"git 不可用: {error}"}
+    if status.returncode != 0:
+        return {"ok": False, "error": (status.stderr or "git status 失败").strip()[:400]}
+    if status.stdout.strip():
+        return {"ok": False,
+                "error": "工作区有未提交的本地改动，已停止自动更新",
+                "detail": status.stdout.strip()[:600]}
+    before = local_version()
+    try:
+        old = _git(["rev-parse", "HEAD"], timeout=30).stdout.strip()
+        fetch = _git(["fetch", "origin", "main"])
+        if fetch.returncode != 0:
+            proxy = os.environ.get("WOWS_GIT_PROXY", "http://127.0.0.1:7897")
+            env = os.environ.copy()
+            env["http.proxy"] = proxy
+            env["https.proxy"] = proxy
+            fetch = _git(["fetch", "origin", "main"], env=env)
+        if fetch.returncode != 0:
+            return {"ok": False, "error": (fetch.stderr or "git fetch 失败").strip()[:600]}
+        merge = _git(["merge", "--ff-only", "origin/main"])
+        if merge.returncode != 0:
+            return {"ok": False,
+                    "error": (merge.stderr or merge.stdout or "无法快进合并").strip()[:600]}
+        new = _git(["rev-parse", "HEAD"], timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"ok": False, "error": f"执行 git 更新失败: {error}"}
+    after = local_version()
+    return {"ok": True, "before": before, "after": after,
+            "old_commit": old[:12], "new_commit": new[:12],
+            "changed": bool(old and new and old != new), "restart_required": True,
+            "output": ((merge.stdout or "") + (merge.stderr or "")).strip()[:800]}
 
 
 def check_for_updates(*, force: bool = False) -> dict[str, Any]:

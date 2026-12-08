@@ -354,3 +354,6 @@ html[data-theme="classic"] .radar-trail path{stroke:#8ef0dd!important}
 .update-check:disabled{opacity:.55;cursor:progress;}
 #aiCheckResult,#aiVisionResult,#aiOperator{animation:aiFadeIn .2s ease-out;}
 @keyframes aiFadeIn{from{opacity:.35;}to{opacity:1;}}
+
+.update-auto{display:flex;gap:6px;align-items:center;margin:6px 0;font-size:11px;line-height:1.45;cursor:pointer;}
+.update-auto input{margin:0;accent-color:#c9a227;}

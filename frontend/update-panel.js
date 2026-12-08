@@ -5,6 +5,8 @@
   var closeButton = document.getElementById("updateClose");
   var checkButton = document.getElementById("updateCheck");
   var link = document.getElementById("updateLink");
+  var autoPull = document.getElementById("updateAutoPull");
+  var applyButton = document.getElementById("updateApply");
   if (!chip || !popover || !checkButton || !link) return;
 
   function text(id, value) {
@@ -35,6 +37,12 @@
       ? "发现新版本 " + latest
       : "当前版本 " + current + "，点击查看更新";
     text("updateVersion", update ? "可更新" : "v" + current);
+    if (autoPull) autoPull.checked = !!(data.prefs && data.prefs.auto_pull);
+    if (applyButton) {
+      applyButton.hidden = !update;
+      applyButton.disabled = false;
+      applyButton.textContent = "立即更新";
+    }
     text("updateCurrent", current === "unknown" ? "—" : "v" + current);
     text("updateLatest", latest === "unknown" ? "—" : "v" + latest);
     text(
@@ -64,6 +72,15 @@
       note = "发现新版本 " + latest + "，建议更新后再运行任务。";
     } else if (data.local_ahead) {
       note = "本地版本高于仓库主分支。";
+    }
+    var auto = data.auto_update || {};
+    if (auto.result && auto.result.ok) {
+      note = "更新完成：" + (auto.result.before || "") + " → " +
+        (auto.result.after || "") + "，请重启控制台。";
+    } else if (auto.result && !auto.result.ok) {
+      note = "自动更新失败：" + (auto.result.error || "未知错误");
+    } else if (auto.scheduled || auto.started) {
+      note = "正在后台拉取更新，完成后请重启控制台…";
     }
     text("updateNote", note);
     var repo = String(data.repo_url || "https://github.com/Fallme/wowws-bot").replace(/\/+$/, "");
@@ -131,6 +148,39 @@
   checkButton.addEventListener("click", function () {
     load(true);
   });
+  if (autoPull) {
+    autoPull.addEventListener("change", function () {
+      fetch("/api/update/prefs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ auto_pull: autoPull.checked })
+      }).catch(function () {});
+    });
+  }
+  if (applyButton) {
+    applyButton.addEventListener("click", function () {
+      applyButton.disabled = true;
+      applyButton.textContent = "更新中…";
+      text("updateNote", "正在拉取更新…");
+      fetch("/api/update/apply", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+        .then(function (response) { return response.json(); })
+        .then(function (data) {
+          if (data && data.ok) {
+            text("updateNote", "更新完成：" + (data.before || "") + " → " + (data.after || "") + "，请重启控制台。");
+            applyButton.textContent = "已更新";
+          } else {
+            text("updateNote", "更新失败：" + ((data && data.error) || "未知错误"));
+            applyButton.disabled = false;
+            applyButton.textContent = "立即更新";
+          }
+        })
+        .catch(function (error) {
+          text("updateNote", "更新失败：" + (error.message || error));
+          applyButton.disabled = false;
+          applyButton.textContent = "立即更新";
+        });
+    });
+  }
   document.addEventListener("click", function (event) {
     if (!popover.hidden && !popover.contains(event.target) && !chip.contains(event.target)) {
       open(false);
