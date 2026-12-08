@@ -19,6 +19,14 @@ def test_parse_action_accepts_fenced_json():
     assert tool == "drive" and args["rudder"] == 0.2 and why == "前进"
 
 
+def test_parse_action_normalizes_common_tool_aliases():
+    module = load_module()
+    tool, args, why = module.parse_action('{"tool":"fire_weapon","args":{}}')
+    assert tool == "fire"
+    tool, _, _ = module.parse_action('{"tool":"move","args":{"throttle":1}}')
+    assert tool == "drive"
+
+
 def test_parse_action_rejects_unknown_tool_and_missing_json():
     module = load_module()
     for text in ("not json", '{"tool":"teleport","args":{}}'):

@@ -180,7 +180,7 @@ def test_vision_test_sends_image_and_decision_request(monkeypatch, tmp_path):
                                              "enemy_visible": True, "confidence": 0.9})
             else:
                 content = json_module.dumps({"tool": "drive",
-                                             "args": {"throttle": 1.0},
+                                             "args": {"throttle": 1.0, "rudder": 0.2},
                                              "why": "前进"})
             body = json_module.dumps({"choices": [{"message": {"content": content}}]}).encode()
             self.send_response(200)

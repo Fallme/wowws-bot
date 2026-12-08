@@ -264,7 +264,7 @@ def _http_error_text(error) -> str:
     return f"HTTP {getattr(error, 'code', '?')}: {body or getattr(error, 'reason', '')}"
 
 
-def _ai_chat(messages: list, timeout: float = 60.0, max_tokens: int = 600) -> str:
+def _ai_chat(messages: list, timeout: float = 60.0, max_tokens: int = 1600) -> str:
     config = load_ai_config()
     if not config["api_url"] or not config["models"]:
         raise ValueError("请先填写接口地址和模型名称")
@@ -287,6 +287,33 @@ def _ai_chat(messages: list, timeout: float = 60.0, max_tokens: int = 600) -> st
         content = "".join(part.get("text", "") for part in content
                           if isinstance(part, dict))
     return str(content or "")
+
+
+AI_TOOL_ALIASES = {
+    "fire_weapon": "fire", "fire_main": "fire", "fire_guns": "fire",
+    "main_guns": "fire", "shoot": "fire", "attack": "fire",
+    "move": "drive", "drive_forward": "drive", "steer": "drive",
+    "throttle": "drive", "navigate": "drive",
+    "launch_torpedo": "fire_torpedo", "torpedo": "fire_torpedo",
+    "torpedo_launch": "fire_torpedo", "launch_torpedoes": "fire_torpedo",
+    "lock_target": "lock", "target_lock": "lock",
+    "wait": "none", "idle": "none", "observe": "none",
+}
+
+
+def _normalize_ai_tool(name: str) -> str:
+    key = str(name or "").strip().lower()
+    return AI_TOOL_ALIASES.get(key, key)
+
+
+def _ai_chat_retry(messages: list, max_tokens: int = 2000,
+                   timeout: float = 90.0) -> str:
+    """Reasoning models can exhaust the budget before emitting content."""
+    reply = _ai_chat(messages, timeout=timeout, max_tokens=max_tokens)
+    if not reply.strip():
+        reply = _ai_chat(messages, timeout=timeout,
+                         max_tokens=min(8000, max_tokens * 2))
+    return reply
 
 
 def _parse_ai_json(text: str) -> dict:
@@ -338,14 +365,14 @@ def ai_vision_test() -> dict:
         )
         started = time.time()
         try:
-            reply = _ai_chat([
+            reply = _ai_chat_retry([
                 {"role": "system", "content": "你是战舰世界画面识别器，只输出严格 JSON。"},
                 {"role": "user", "content": [
                     {"type": "text", "text": prompt},
                     {"type": "image_url", "image_url": {
                         "url": f"data:image/jpeg;base64,{encoded}"}},
                 ]},
-            ])
+            ], max_tokens=1400, timeout=120.0)
             vision["latency_ms"] = round((time.time() - started) * 1000)
             vision["raw"] = reply[:600]
             vision["parsed"] = _parse_ai_json(reply)
@@ -362,23 +389,35 @@ def ai_vision_test() -> dict:
     }
     tools = ["drive", "aim_relative", "select_weapon", "fire", "fire_torpedo",
              "lock", "consumable", "stop", "none"]
+    tool_hints = ("drive{throttle,rudder,hold_ms}; aim_relative{dx,dy}; "
+                  "select_weapon{weapon:\"main\"|\"torpedo\"}; fire{}; "
+                  "fire_torpedo{}; lock{}; consumable{slot:r|t|u|y}; stop{}; none{}")
+    required_args = {"drive": {"throttle", "rudder"}, "aim_relative": {"dx", "dy"},
+                     "select_weapon": {"weapon"}, "consumable": {"slot"}}
     started = time.time()
+    reply = None
     try:
-        reply = _ai_chat([
+        reply = _ai_chat_retry([
             {"role": "system", "content": "你是战舰世界操作员，只输出严格 JSON 动作。"},
             {"role": "user", "content": (
                 f"当前状态 {json.dumps(state, ensure_ascii=False)}。"
                 f"只输出一个动作 JSON：{{\"tool\":\"...\",\"args\":{{}},\"why\":\"...\"}}；"
-                f"可用工具 {', '.join(tools)}。")},
-        ])
+                f"tool 必须严格是以下之一，不许自创名字：{', '.join(tools)}。"
+                f"参数必须使用这里的字段名：{tool_hints}。")},
+        ], max_tokens=2600, timeout=120.0)
         decision["latency_ms"] = round((time.time() - started) * 1000)
         decision["raw"] = reply[:600]
         parsed = _parse_ai_json(reply)
-        tool = str(parsed.get("tool", ""))
+        tool = _normalize_ai_tool(parsed.get("tool", ""))
+        parsed["tool"] = tool
         decision["parsed"] = parsed
-        decision["ok"] = tool in tools and isinstance(parsed.get("args", {}), dict)
+        args = parsed.get("args", {})
+        needed = required_args.get(tool, set())
+        decision["ok"] = (tool in tools and isinstance(args, dict)
+                          and needed <= set(args))
     except Exception as error:  # noqa: BLE001
-        decision["raw"] = str(error)[:600]
+        decision["raw"] = (str(reply)[:600] if reply else "") or str(error)[:600]
+        decision["error"] = str(error)[:300]
     return {"ok": bool(vision["ok"] and decision["ok"]), "model": config["models"][0],
             "api_url": config["api_url"], "vision": vision, "decision": decision}
 

@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -58,23 +59,42 @@ def bridge(method, path, payload=None, timeout=6.0):
         return response.read(), response.headers.get("Content-Type", "")
 
 
-def chat(api_url, api_key, model, messages, timeout=60.0):
-    request = urllib.request.Request(
-        f"{api_url.rstrip('/')}/chat/completions",
-        data=json.dumps({"model": model, "messages": messages,
-                         "temperature": 0.2, "max_tokens": 700}).encode("utf-8"),
-        method="POST",
-        headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {api_key}"} if api_key else {},
-    )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        data = json.loads(response.read() or b"{}")
-    message = (data.get("choices") or [{}])[0].get("message") or {}
-    content = message.get("content")
-    if isinstance(content, list):
-        content = "".join(part.get("text", "") for part in content
-                          if isinstance(part, dict))
-    return str(content or "")
+def chat(api_url, api_key, model, messages, timeout=90.0):
+    def once(max_tokens):
+        request = urllib.request.Request(
+            f"{api_url.rstrip('/')}/chat/completions",
+            data=json.dumps({"model": model, "messages": messages,
+                             "temperature": 0.2, "max_tokens": max_tokens}).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {api_key}"} if api_key else {},
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            data = json.loads(response.read() or b"{}")
+        message = (data.get("choices") or [{}])[0].get("message") or {}
+        content = message.get("content")
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content
+                              if isinstance(part, dict))
+        return str(content or "")
+
+    reply = once(2200)
+    if not reply.strip():
+        # Reasoning models can burn the budget before emitting the answer.
+        reply = once(4400)
+    return reply
+
+
+TOOL_ALIASES = {
+    "fire_weapon": "fire", "fire_main": "fire", "fire_guns": "fire",
+    "main_guns": "fire", "shoot": "fire", "attack": "fire",
+    "move": "drive", "drive_forward": "drive", "steer": "drive",
+    "throttle": "drive", "navigate": "drive",
+    "launch_torpedo": "fire_torpedo", "torpedo": "fire_torpedo",
+    "torpedo_launch": "fire_torpedo", "launch_torpedoes": "fire_torpedo",
+    "lock_target": "lock", "target_lock": "lock",
+    "wait": "none", "idle": "none", "observe": "none",
+}
 
 
 def parse_action(text):
@@ -83,7 +103,8 @@ def parse_action(text):
     if start < 0 or end <= start:
         raise ValueError("模型没有返回 JSON 动作")
     data = json.loads(cleaned[start:end + 1])
-    tool = str(data.get("tool", "")).strip()
+    tool = TOOL_ALIASES.get(str(data.get("tool", "")).strip().lower(),
+                            str(data.get("tool", "")).strip().lower())
     if tool not in ALLOWED:
         raise ValueError(f"未知工具 {tool!r}")
     args = data.get("args") or {}
@@ -100,6 +121,15 @@ def system_prompt(skill, tools):
     lines.append("")
     lines.append("只回复一个 JSON：{\"tool\": \"...\", \"args\": {...}, \"why\": \"...\"}，不要解释、不要 Markdown。")
     return "\n".join(lines)
+
+
+def heartbeat_loop():
+    while not STOP_PATH.exists():
+        try:
+            bridge("POST", "/heartbeat", {"client_id": "operator"}, timeout=2.0)
+        except Exception:
+            pass
+        time.sleep(1.5)
 
 
 def write_state(model, loop):
@@ -127,6 +157,8 @@ def main():
         log(f"初始化失败: {error}")
         return 1
     system = system_prompt(skill, tools)
+    threading.Thread(target=heartbeat_loop, name="operator-heartbeat",
+                     daemon=True).start()
     model_index = 0
     last_error = ""
     loop = 0

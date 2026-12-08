@@ -67,6 +67,7 @@
 ```json
 {"tool": "drive", "args": {"throttle": 1.0, "rudder": 0.3, "hold_ms": 1000}, "why": "向占领点全速前进"}
 ```
+`tool` 必须使用工具清单里的标准名（drive/aim_relative/select_weapon/fire/fire_torpedo/lock/consumable/stop/none）；不要自创 `fire_weapon`、`move` 之类的名字。
 等待/观察时回复：
 ```json
 {"tool": "none", "why": "目标在装填，保持航向"}
