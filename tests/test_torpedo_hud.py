@@ -103,11 +103,19 @@ def test_weak_green_line_and_white_triangle_do_not_prove_safe_torpedo_hud():
     assert not inspect_torpedo_hud(before, before, (500, 300)).safe_to_fire
 
 
-def test_centered_target_without_white_band_does_not_replace_prediction_evidence(policy):
-    # A ship under the reticle is not evidence of the white torpedo lead.
-    # Keep observing after one lock instead of firing from centering alone.
+def test_centered_target_without_white_band_fires_inside_the_close_visual_range(policy):
+    # The client's launch fan often has no detectable white prediction line.
+    # A locked, centred target inside the conservative visual range now fires
+    # directly along the reticle.
     policy.states = [hud(lead=None, aim=(509, 305)),
                      hud(lead=None, aim=(509, 305))]
+    run(policy)
+    policy.bot.gamepad.fire_torpedo.assert_called_once()
+
+
+def test_visual_fire_fallback_respects_the_configured_close_range(policy):
+    policy.bot.strategy["torpedo_visual_fire_km"] = 1.0
+    policy.states = [hud(lead=None, aim=(509, 305))]
     run(policy)
     policy.bot.gamepad.fire_torpedo.assert_not_called()
     policy.bot.gamepad.lock.assert_called_once()
@@ -237,11 +245,11 @@ def test_user_pause_after_selection_stops_aim_fire_and_restore(policy):
     assert policy.bot._torpedo_restore_pending
 
 
-def test_missing_white_line_allows_only_one_lock_for_unique_central_enemy(policy):
+def test_missing_white_line_allows_one_lock_then_visual_fire(policy):
     policy.states = [hud(lead=None, aim=None)]
     run(policy)
-    assert policy.calls == [("torpedo", ()), ("lock", ()), ("main_gun", ())]
-    policy.bot.gamepad.fire_torpedo.assert_not_called()
+    assert policy.calls == [("torpedo", ()), ("lock", ()), ("fire_torpedo", ())]
+    policy.bot.gamepad.fire_torpedo.assert_called_once()
 
 
 def test_two_central_enemies_cannot_authorize_lock(policy):

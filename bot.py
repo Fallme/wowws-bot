@@ -4799,8 +4799,49 @@ class BattleBot:
                         continue
                     if abs(error) <= centered_tolerance:
                         # X has already been sent for this unique target.
-                        # Let its prediction appear; never fire merely because
-                        # the ship is under the reticle, or toggle X repeatedly.
+                        # At close range the white prediction line is often
+                        # absent from the captured UI colours, which used to
+                        # cancel every attack. Fire directly along the
+                        # centred reticle inside a conservative close range;
+                        # longer shots still require the prediction geometry.
+                        visual_km = float(self.strategy.get("torpedo_visual_fire_km", 3.0))
+                        if locked and visual_km > 0 and distance is not None and distance <= visual_km:
+                            if self._torpedo_paused():
+                                cancel_reason = "intervention"
+                                return
+                            rect = get_client_rect(self.hwnd)
+                            if (rect["width"], rect["height"]) != size:
+                                cancel_reason = "client_resized"
+                                return
+                            record(frame, "before", aligned="visual", firing=True)
+                            cancel_reason = "fire_input_cancelled"
+                            if (not self._torpedo_input_allowed(size, deadline)
+                                    or self.gamepad.fire_torpedo() is False):
+                                return
+                            fired = True
+                            self._last_torpedo_release = time.monotonic()
+                            self.last_torpedo = self._last_torpedo_release
+                            self.events.publish(
+                                "torpedo.launch_attempt", target_distance_km=distance,
+                                lead_point=None, aim_point=None, alignment_error_px=None,
+                            )
+                            logger.info("鱼雷近距离直射已派发：距离 %.1fkm（无白线预测）", distance)
+                            time.sleep(.2)
+                            after = self._torpedo_frame(size)
+                            last_frame = after
+                            if after is not None:
+                                cooldown = self._read_torpedo_receipt(after, status)
+                                record(after, "after", fired=True,
+                                       confirmed=(cooldown or 0) > 0, cooldown=cooldown)
+                                if (cooldown or 0) > 0:
+                                    self.events.publish("torpedo.launch_confirmed",
+                                                        cooldown_seconds=cooldown)
+                                else:
+                                    self._torpedo_receipt = PendingLaunchReceipt(
+                                        status, size, self._torpedo_frame_captured_at,
+                                        time.monotonic() + 18.)
+                                    logger.info("鱼雷直射输入已派发，装填反馈未确认；等待下次 HUD 复核")
+                            return
                         time.sleep(.18)
                         continue
                 # Bringing a side target into the firing view needs larger
