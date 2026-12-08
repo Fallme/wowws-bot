@@ -818,7 +818,8 @@ function draw(){
  fill.style.width=Math.abs(percent/2)+'%';
  actual.style.left=pos+'%';
  el('reading').textContent=Math.abs(percent)<.005?'中舵':(percent<0?'左 ':'右 ')+Math.abs(percent).toFixed(2)+'%';
- el('telemetry').textContent=[(ship.v/.514444).toFixed(1)+' kn','航向 '+Math.round(((ship.h*180/Math.PI+90)%360+360)%360)+'°',status].filter(Boolean).join(' · ');
+ el('telemetry').textContent=[(ship.v/.514444).toFixed(1)+' kn','航向 '+Math.round(((ship.h*180/Math.PI+90)%360+360)%360)+'°'].join(' · ');
+ el('telemetry').title=status||'';
  el('simTime').textContent=Math.floor(simClock/60)+':'+String(Math.floor(simClock%60)).padStart(2,'0');
 }
 function frame(now){let dt=playing?Math.min(.12,(now-last)/1000)*Number(el('rate').value):0;last=now;
