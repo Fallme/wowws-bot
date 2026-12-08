@@ -334,3 +334,9 @@ html[data-theme="classic"] .radar-trail path{stroke:#8ef0dd!important}
 .ai-toggle{display:flex;gap:8px;align-items:flex-start;margin:8px 0;font-size:12px;line-height:1.5;cursor:pointer;color:inherit;}
 .ai-toggle input{margin:2px 0 0;flex:0 0 auto;accent-color:#c9a227;}
 .ai-toggle span{flex:1;}
+
+.ai-fields{display:flex;flex-direction:column;gap:6px;margin:10px 0;}
+.ai-fields label{display:flex;flex-direction:column;gap:4px;font-size:11px;line-height:1.4;}
+.ai-fields input{width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid rgba(127,127,127,.35);border-radius:8px;background:transparent;color:inherit;font:inherit;}
+.ai-fields input:focus{outline:none;border-color:#c9a227;}
+.ai-fields .update-check{align-self:flex-start;margin-top:2px;}

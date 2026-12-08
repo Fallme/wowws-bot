@@ -170,6 +170,8 @@ init().catch(error=>toast(error.message,true));
   if(!chip||!pop)return;
   const panel=document.getElementById("aiPanel"),close=document.getElementById("aiClose");
   const observe=document.getElementById("aiObserve"),operate=document.getElementById("aiOperate");
+  const apiUrl=document.getElementById("aiApiUrl"),apiKey=document.getElementById("aiApiKey");
+  const models=document.getElementById("aiModels"),saveConfig=document.getElementById("aiSaveConfig");
   let timer=null;
   function openPanel(open){
     pop.hidden=!open;chip.setAttribute("aria-expanded",String(open));
@@ -178,8 +180,11 @@ init().catch(error=>toast(error.message,true));
   }
   async function refresh(){
     try{
-      const data=await api("/api/ai/status"),ai=data.ai?.ai||data.ai||{};
-      observe.checked=!!data.configured?.observe;operate.checked=!!data.configured?.operate;
+      const data=await api("/api/ai/status"),ai=data.ai?.ai||data.ai||{},cfg=data.configured||{};
+      observe.checked=!!cfg.observe;operate.checked=!!cfg.operate;
+      if(document.activeElement!==apiUrl)apiUrl.value=cfg.api_url||"";
+      if(document.activeElement!==models)models.value=(cfg.models||[]).join(", ");
+      apiKey.placeholder=cfg.api_key_set?"已保存（留空不修改）":"输入 API Key";
       document.getElementById("aiConn").textContent=data.connected?"已连接":"未连接";
       document.getElementById("aiEndpoint").textContent=data.endpoint||"—";
       document.getElementById("aiHeartbeat").textContent=ai.heartbeat_age!=null?ai.heartbeat_age+" s":"—";
@@ -198,6 +203,15 @@ init().catch(error=>toast(error.message,true));
       toast(operate.checked?"AI 操作已开启：原驾驶逻辑停用":"AI 模式已更新");
     }catch(error){toast(error.message||"AI 模式切换失败",true);refresh();}
   }
+  saveConfig.onclick=async()=>{
+    const body={api_url:apiUrl.value.trim(),models:models.value};
+    if(apiKey.value.trim())body.api_key=apiKey.value.trim();
+    try{
+      await api("/api/ai/config",{method:"POST",body:JSON.stringify(body)});
+      apiKey.value="";toast("AI 配置已保存");await refresh();
+    }catch(error){toast(error.message||"保存 AI 配置失败",true);}
+  };
+  document.getElementById("aiDisable").onclick=()=>setMode({observe:false,operate:false});
   chip.onclick=()=>openPanel(pop.hidden);
   close.onclick=()=>openPanel(false);
   document.addEventListener("click",event=>{

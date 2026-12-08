@@ -1,4 +1,5 @@
 """Console-side AI mode persistence and forwarding."""
+import json
 import time
 from types import SimpleNamespace
 
@@ -51,8 +52,32 @@ def test_status_and_mode_forwarding(monkeypatch, tmp_path):
         assert status["ai"]["ai"]["observe"] is True
 
         result = control_server.ai_set_modes(True, True)
-        assert result["configured"] == {"observe": True, "operate": True}
+        assert result["configured"]["observe"] is True and result["configured"]["operate"] is True
         assert session.operate is True
         assert config_path.exists()
     finally:
         session.stop()
+
+
+def test_ai_api_config_is_persisted_and_key_is_masked(monkeypatch, tmp_path):
+    session_path = tmp_path / "ai_session.json"
+    config_path = tmp_path / "ai_config.json"
+    monkeypatch.setattr(control_server, "AI_SESSION_PATH", session_path)
+    monkeypatch.setattr(control_server, "AI_CONFIG_PATH", config_path)
+
+    result = control_server.ai_update_config({
+        "api_url": "https://api.example.com/v1",
+        "api_key": "sk-secret",
+        "models": "glm-4v，qwen-vl-max",
+    })
+    assert result["configured"]["api_url"] == "https://api.example.com/v1"
+    assert result["configured"]["models"] == ["glm-4v", "qwen-vl-max"]
+    assert result["configured"]["api_key_set"] is True
+    assert "api_key" not in result["configured"]
+    saved = json.loads(config_path.read_text(encoding="utf-8"))
+    assert saved["api_key"] == "sk-secret"
+    # Saving modes must not clobber the API settings.
+    control_server.ai_set_modes(True, False)
+    saved = json.loads(config_path.read_text(encoding="utf-8"))
+    assert saved["api_url"] == "https://api.example.com/v1"
+    assert saved["models"] == ["glm-4v", "qwen-vl-max"]

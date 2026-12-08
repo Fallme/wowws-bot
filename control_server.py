@@ -56,12 +56,24 @@ def load_ai_config() -> dict:
         data = json.loads(AI_CONFIG_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = {}
-    return {"observe": bool(data.get("observe", False)),
-            "operate": bool(data.get("operate", False))}
+    models = data.get("models", [])
+    if isinstance(models, str):
+        models = [item.strip() for item in models.replace("，", ",").split(",")]
+    if not isinstance(models, list):
+        models = []
+    return {
+        "observe": bool(data.get("observe", False)),
+        "operate": bool(data.get("operate", False)),
+        "api_url": str(data.get("api_url", "") or ""),
+        "api_key": str(data.get("api_key", "") or ""),
+        "models": [str(item).strip()[:80] for item in models if str(item).strip()][:8],
+    }
 
 
-def save_ai_config(observe: bool, operate: bool) -> dict:
-    config = {"observe": bool(observe), "operate": bool(observe and operate)}
+def save_ai_config(patch: dict) -> dict:
+    config = load_ai_config()
+    config.update({key: value for key, value in patch.items() if value is not None})
+    config["operate"] = bool(config["observe"] and config["operate"])
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         temp = AI_CONFIG_PATH.with_suffix(".tmp")
@@ -70,6 +82,17 @@ def save_ai_config(observe: bool, operate: bool) -> dict:
     except OSError:
         logger.debug("AI 配置写入失败", exc_info=True)
     return config
+
+
+def public_ai_config(config: dict | None = None) -> dict:
+    config = load_ai_config() if config is None else config
+    return {
+        "observe": config["observe"],
+        "operate": config["operate"],
+        "api_url": config["api_url"],
+        "api_key_set": bool(config["api_key"]),
+        "models": config["models"],
+    }
 
 
 def _ai_session_file() -> dict:
@@ -99,7 +122,8 @@ def _ai_request(method: str, path: str, payload: dict | None = None,
 def ai_status() -> dict:
     config = load_ai_config()
     session = _ai_session_file()
-    status = {"configured": config, "running": bool(session), "connected": False,
+    status = {"configured": public_ai_config(config), "running": bool(session),
+              "connected": False,
               "endpoint": f"http://127.0.0.1:{session.get('port')}" if session.get("port") else "",
               "ai": None, "error": ""}
     if not session:
@@ -114,13 +138,29 @@ def ai_status() -> dict:
 
 
 def ai_set_modes(observe: bool, operate: bool) -> dict:
-    config = save_ai_config(observe, operate)
+    config = save_ai_config({"observe": bool(observe),
+                             "operate": bool(observe and operate)})
     if _ai_session_file():
         try:
             _ai_request("POST", "/mode", {"observe": config["observe"],
                                           "operate": config["operate"]})
         except (OSError, RuntimeError, urllib.error.URLError) as error:
             logger.warning("AI 模式转发失败: %s", error)
+    return ai_status()
+
+
+def ai_update_config(payload: dict) -> dict:
+    models = payload.get("models", [])
+    if isinstance(models, str):
+        models = [item.strip() for item in models.replace("，", ",").split(",")]
+    if not isinstance(models, list):
+        raise ValueError("models must be a list or comma-separated string")
+    models = [str(item).strip()[:80] for item in models if str(item).strip()][:8]
+    api_url = str(payload.get("api_url", "") or "").strip()[:500]
+    patch = {"api_url": api_url, "models": models}
+    if payload.get("api_key") is not None:
+        patch["api_key"] = str(payload.get("api_key") or "").strip()[:500]
+    save_ai_config(patch)
     return ai_status()
 SCREENSHOT_ROOT = BASE_DIR / "runtime" / "screenshots"
 SCREENSHOT_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
@@ -1161,6 +1201,7 @@ class RunnerManager:
                 if path.exists():
                     path.unlink()
             env = os.environ.copy()
+            ai_config = load_ai_config()
             env.update(
                 {
                     "WOWS_SHIP": ship,
@@ -1191,8 +1232,11 @@ class RunnerManager:
                     "WOWS_AI_ENABLE": "1",
                     "WOWS_AI_PORT": str(AI_DEFAULT_PORT),
                     "WOWS_AI_TOKEN": secrets.token_hex(16),
-                    "WOWS_AI_OBSERVE": "1" if load_ai_config()["observe"] else "0",
-                    "WOWS_AI_OPERATE": "1" if load_ai_config()["operate"] else "0",
+                    "WOWS_AI_OBSERVE": "1" if ai_config["observe"] else "0",
+                    "WOWS_AI_OPERATE": "1" if ai_config["operate"] else "0",
+                    "WOWS_AI_API_URL": ai_config["api_url"],
+                    "WOWS_AI_API_KEY": ai_config["api_key"],
+                    "WOWS_AI_MODELS": ",".join(ai_config["models"]),
                     "PYTHONUNBUFFERED": "1",
                     "PYTHONUTF8": "1",
                 }
@@ -1720,6 +1764,15 @@ class ControlHandler(SimpleHTTPRequestHandler):
                 observe = current["observe"] if observe is None else bool(observe)
                 operate = current["operate"] if operate is None else bool(operate)
                 self._json({"ok": True, **ai_set_modes(observe, operate)})
+                return
+            if path == "/api/ai/config":
+                try:
+                    result = ai_update_config(payload)
+                except ValueError as error:
+                    self._json({"ok": False, "error": str(error)},
+                               HTTPStatus.BAD_REQUEST)
+                    return
+                self._json({"ok": True, **result})
                 return
             if path == "/api/run/start":
                 self._json({"ok": True, **RUNNER.start(payload)}, HTTPStatus.CREATED)
