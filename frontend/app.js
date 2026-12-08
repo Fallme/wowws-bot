@@ -82,7 +82,7 @@ function showPreparation(prep, offline=false){
   if(prep)$("#systemStatus").textContent=prep.quiet?"准备中 · 等待回报":`准备中 · ${prep.step}`;
 }
 async function pollStatus(){
-  if(pollStatus.busy)return;
+  if(state.exited||pollStatus.busy)return;
   pollStatus.busy=true;
   const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),7000);
   try{

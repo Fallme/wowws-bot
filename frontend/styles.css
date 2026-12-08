@@ -357,3 +357,10 @@ html[data-theme="classic"] .radar-trail path{stroke:#8ef0dd!important}
 
 .update-auto{display:flex;gap:6px;align-items:center;margin:6px 0;font-size:11px;line-height:1.45;cursor:pointer;}
 .update-auto input{margin:0;accent-color:#c9a227;}
+
+/* 退出项目：保留浏览器，只显示退出页 */
+.console-exited{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(8,12,16,.55);backdrop-filter:blur(3px);animation:aiFadeIn .2s ease-out;}
+.console-exited-card{max-width:440px;width:100%;border-radius:16px;padding:24px 26px;background:#fff;color:#1c1c1c;box-shadow:0 18px 60px rgba(0,0,0,.28);}
+html[data-theme="classic"] .console-exited-card{background:#121a1f;color:#e8e2d4;}
+.console-exited-card h2{margin:0 0 10px;font-size:20px;}
+.console-exited-card p{margin:0 0 18px;line-height:1.65;font-size:13px;}
