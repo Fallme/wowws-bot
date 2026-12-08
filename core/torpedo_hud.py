@@ -872,13 +872,12 @@ def inspect_torpedo_hud(image, before_switch, target_point, backend=None):
         return hud(cooldown, loaded, None, weapon_is_torpedo=weapon,
                           selected=selected, reticle_point=reticle)
     launch_sectors.sort(key=lambda sector: (
-        abs(sector.axis_x(reference_y) - (reticle[0] if reticle else target_x)), -sector.score))
+        abs(sector.axis_x(reference_y) - target_x), -sector.score))
     launch = launch_sectors[0]
-    if (len(launch_sectors) > 1
-            and abs(launch_sectors[1].axis_x(reference_y) - launch.axis_x(reference_y)) > max(18, 20 * scale)
-            and launch_sectors[1].score >= launch.score * .85):
-        return hud(cooldown, loaded, None, weapon_is_torpedo=weapon,
-                          selected=selected, reticle_point=reticle)
+    # Port and starboard tube arcs are both visible on most ships. Choose the
+    # arc pointing at the target instead of treating two arcs as ambiguous;
+    # the white prediction line still has to pass near the target before the
+    # caller is allowed to fire.
     aim = (round(launch.axis_x(reference_y)), int(reference_y))
     white = _exclude_ui(cv2.inRange(hsv, np.array([0, 0, 190]), np.array([179, 55, 255])),
                         bounds, image, layout)

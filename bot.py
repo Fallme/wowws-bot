@@ -3313,13 +3313,16 @@ class BattleBot:
             return False
 
     def _torpedo_navigation_veto(self, frame, analysis):
-        if not analysis.coast_checked:
-            return None
-        fix = read_helm_fix(self.vision, frame, analysis.minimap_geometry, self._battle_map_islands)
-        if fix is None or not self._torpedo_frame_fresh():
-            return "coast_fix_unavailable"
-        if fix.bow_near_shore:
-            return "shore_replan"
+        """Only hard safety states suspend a torpedo attack.
+
+        A bow near the shore or an unreadable coast fix does not affect the
+        launcher: the pre-fire checks here used to cancel most close-range
+        attacks in island-heavy fights. Steering keeps its own shore guards.
+        """
+        if analysis.torpedoes_incoming:
+            return "torpedo_evasion"
+        if getattr(self, "_shore_hold", False) or getattr(self, "_shore_reverse", False):
+            return "shore_recovery"
         return None
 
     def _execute_rules(self, analysis: BattleAnalysis, now: float):
@@ -4836,6 +4839,8 @@ class BattleBot:
             if not fired and getattr(self, "_torpedo_restore_pending", False):
                 self.events.publish("torpedo.aim_cancelled", reason=cancel_reason,
                                     target_distance_km=distance)
+                logger.info("鱼雷未发射：%s（距离 %s km）", cancel_reason,
+                            f"{distance:.1f}" if distance is not None else "未知")
             if (getattr(self, "_torpedo_restore_pending", False)
                     and getattr(self, "_torpedo_receipt", None) is None
                     and cancel_reason not in {"shore_brake", "coast_fix_unavailable"}):
