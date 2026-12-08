@@ -49,6 +49,15 @@ CUSTOM_SHIP_PRESETS_PATH = DATA_DIR / "custom_ship_presets.json"
 AI_SESSION_PATH = DATA_DIR / "ai_session.json"
 AI_CONFIG_PATH = DATA_DIR / "ai_config.json"
 AI_DEFAULT_PORT = int(os.environ.get("WOWS_AI_PORT", "8898"))
+AI_OPERATOR_STATE = DATA_DIR / "ai_operator.json"
+AI_OPERATOR_STOP = DATA_DIR / "ai_operator.stop"
+AI_OPERATOR_LOG = DATA_DIR / "ai_operator.log"
+AI_PRESET = {
+    "name": "DeepSeek Harness",
+    "api_url": "http://127.0.0.1:8080/v1",
+    "api_key": "local",
+    "models": [],
+}
 
 
 def load_ai_config() -> dict:
@@ -125,7 +134,7 @@ def ai_status() -> dict:
     status = {"configured": public_ai_config(config), "running": bool(session),
               "connected": False,
               "endpoint": f"http://127.0.0.1:{session.get('port')}" if session.get("port") else "",
-              "ai": None, "error": ""}
+              "ai": None, "error": "", "operator": operator_status()}
     if not session:
         return status
     try:
@@ -162,6 +171,87 @@ def ai_update_config(payload: dict) -> dict:
         patch["api_key"] = str(payload.get("api_key") or "").strip()[:500]
     save_ai_config(patch)
     return ai_status()
+
+
+def ai_list_models(api_url: str, api_key: str = "") -> list[str]:
+    api_url = str(api_url or "").strip().rstrip("/")
+    if not api_url:
+        raise ValueError("api_url required")
+    request = urllib.request.Request(
+        f"{api_url}/models",
+        headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+    )
+    with urllib.request.urlopen(request, timeout=6) as response:
+        data = json.loads(response.read() or b"{}")
+    items = data.get("data", data if isinstance(data, list) else [])
+    names = []
+    for item in items if isinstance(items, list) else []:
+        name = item.get("id") if isinstance(item, dict) else item
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip()[:80])
+    return names[:40]
+
+
+def operator_status() -> dict:
+    try:
+        data = json.loads(AI_OPERATOR_STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"running": False, "pid": None, "model": "", "updated": None,
+                "log_tail": ""}
+    updated = float(data.get("updated") or 0)
+    running = bool(data.get("pid")) and (time.time() - updated) < 15
+    tail = ""
+    try:
+        lines = AI_OPERATOR_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
+        tail = "\n".join(lines[-12:])
+    except OSError:
+        pass
+    return {"running": running, "pid": data.get("pid"), "model": data.get("model", ""),
+            "updated": updated or None, "log_tail": tail}
+
+
+def operator_start() -> dict:
+    status = operator_status()
+    if status["running"]:
+        return {"ok": True, **status}
+    config = load_ai_config()
+    if not config["api_url"] or not config["models"]:
+        raise ValueError("请先填写 AI 接口地址和至少一个模型名称")
+    AI_OPERATOR_STOP.unlink(missing_ok=True)
+    log = open(AI_OPERATOR_LOG, "a", encoding="utf-8", buffering=1)
+    flags = 0x08000000 if os.name == "nt" else 0
+    process = subprocess.Popen(
+        [sys.executable, str(BASE_DIR / "tools" / "ai_operator.py")],
+        cwd=str(BASE_DIR), env=os.environ.copy(),
+        stdout=log, stderr=subprocess.STDOUT,
+        creationflags=flags,
+    )
+    try:
+        AI_OPERATOR_STATE.write_text(json.dumps({
+            "pid": process.pid, "model": config["models"][0],
+            "started": time.time(), "updated": time.time(),
+        }), encoding="utf-8")
+    except OSError:
+        pass
+    return {"ok": True, "pid": process.pid, "running": True,
+            "model": config["models"][0], "log_tail": ""}
+
+
+def operator_stop() -> dict:
+    AI_OPERATOR_STOP.write_text("stop", encoding="utf-8")
+    status = operator_status()
+    pid = status.get("pid")
+    deadline = time.time() + 3.0
+    while time.time() < deadline and operator_status()["running"]:
+        time.sleep(0.2)
+    if pid and operator_status()["running"] and os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"],
+                       capture_output=True, check=False)
+    try:
+        AI_OPERATOR_STATE.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return {"ok": True, "running": False}
 SCREENSHOT_ROOT = BASE_DIR / "runtime" / "screenshots"
 SCREENSHOT_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 CUSTOM_SHIP_LOCK = threading.Lock()
@@ -1747,6 +1837,9 @@ class ControlHandler(SimpleHTTPRequestHandler):
         if path == "/api/ai/status":
             self._json(ai_status())
             return
+        if path == "/api/ai/preset":
+            self._json({"ok": True, "preset": AI_PRESET})
+            return
         super().do_GET()
 
     def do_POST(self):
@@ -1773,6 +1866,28 @@ class ControlHandler(SimpleHTTPRequestHandler):
                                HTTPStatus.BAD_REQUEST)
                     return
                 self._json({"ok": True, **result})
+                return
+            if path == "/api/ai/models":
+                try:
+                    names = ai_list_models(str(payload.get("api_url", "")),
+                                           str(payload.get("api_key", "")))
+                except (ValueError, OSError, urllib.error.URLError) as error:
+                    self._json({"ok": False, "error": str(error)},
+                               HTTPStatus.BAD_GATEWAY)
+                    return
+                self._json({"ok": True, "models": names})
+                return
+            if path == "/api/ai/operator/start":
+                try:
+                    result = operator_start()
+                except ValueError as error:
+                    self._json({"ok": False, "error": str(error)},
+                               HTTPStatus.BAD_REQUEST)
+                    return
+                self._json(result)
+                return
+            if path == "/api/ai/operator/stop":
+                self._json(operator_stop())
                 return
             if path == "/api/run/start":
                 self._json({"ok": True, **RUNNER.start(payload)}, HTTPStatus.CREATED)

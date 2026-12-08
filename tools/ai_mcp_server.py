@@ -87,10 +87,15 @@ def handle(message):
     method = message.get("method")
     request_id = message.get("id")
     if method == "initialize":
+        try:
+            instructions = (ROOT / "docs" / "ai_operator_skill.md").read_text(encoding="utf-8")
+        except OSError:
+            instructions = ""
         respond({"jsonrpc": "2.0", "id": request_id, "result": {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "wows-ai-bridge", "version": "1.0.0"},
+            "instructions": instructions,
         }})
         return
     if method in {"notifications/initialized", "notifications/cancelled"}:

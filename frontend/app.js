@@ -172,6 +172,9 @@ init().catch(error=>toast(error.message,true));
   const observe=document.getElementById("aiObserve"),operate=document.getElementById("aiOperate");
   const apiUrl=document.getElementById("aiApiUrl"),apiKey=document.getElementById("aiApiKey");
   const models=document.getElementById("aiModels"),saveConfig=document.getElementById("aiSaveConfig");
+  const presetBtn=document.getElementById("aiPreset"),fetchModels=document.getElementById("aiFetchModels");
+  const operatorStart=document.getElementById("aiOperatorStart"),operatorStop=document.getElementById("aiOperatorStop");
+  const operatorNote=document.getElementById("aiOperator"),operatorLog=document.getElementById("aiOperatorLog");
   let timer=null;
   function openPanel(open){
     pop.hidden=!open;chip.setAttribute("aria-expanded",String(open));
@@ -190,6 +193,9 @@ init().catch(error=>toast(error.message,true));
       document.getElementById("aiHeartbeat").textContent=ai.heartbeat_age!=null?ai.heartbeat_age+" s":"—";
       document.getElementById("aiLastTool").textContent=ai.last_tool||"—";
       document.getElementById("aiFault").textContent=ai.fault||data.error||"";
+      const op=data.operator||{};
+      operatorNote.textContent="内置 AI："+(op.running?`运行中 · ${op.model||"模型"}`:"未运行");
+      if(op.log_tail){operatorLog.hidden=false;operatorLog.textContent=op.log_tail;}else{operatorLog.hidden=true;operatorLog.textContent="";}
       document.getElementById("aiNote").textContent=operate.checked
         ?"AI 操作中：原驾驶逻辑已停用。"
         :"默认关闭；关闭时原驾驶逻辑正常运行。";
@@ -212,6 +218,33 @@ init().catch(error=>toast(error.message,true));
     }catch(error){toast(error.message||"保存 AI 配置失败",true);}
   };
   document.getElementById("aiDisable").onclick=()=>setMode({observe:false,operate:false});
+  presetBtn.onclick=async()=>{
+    try{
+      const data=await api("/api/ai/preset"),preset=data.preset||{};
+      apiUrl.value=preset.api_url||"";apiKey.value=preset.api_key||"";
+      if(!models.value&&(preset.models||[]).length)models.value=preset.models.join(", ");
+      toast("已填入 DeepSeek Harness 预设，请确认模型后保存");
+    }catch(error){toast(error.message||"读取预设失败",true);}
+  };
+  fetchModels.onclick=async()=>{
+    try{
+      const data=await api("/api/ai/models",{method:"POST",body:JSON.stringify({
+        api_url:apiUrl.value.trim(),api_key:apiKey.value.trim()})});
+      const names=data.models||[];
+      if(names.length){models.value=names.join(", ");toast(`读取到 ${names.length} 个模型`);}
+      else toast("接口没有返回模型列表",true);
+    }catch(error){toast(error.message||"读取模型失败",true);}
+  };
+  operatorStart.onclick=async()=>{
+    try{
+      await api("/api/ai/operator/start",{method:"POST",body:"{}"});
+      toast("内置 AI 已启动");await refresh();
+    }catch(error){toast(error.message||"启动内置 AI 失败（需先保存接口地址和模型）",true);}
+  };
+  operatorStop.onclick=async()=>{
+    try{await api("/api/ai/operator/stop",{method:"POST",body:"{}"});toast("内置 AI 已停止");await refresh();}
+    catch(error){toast(error.message||"停止失败",true);}
+  };
   chip.onclick=()=>openPanel(pop.hidden);
   close.onclick=()=>openPanel(false);
   document.addEventListener("click",event=>{

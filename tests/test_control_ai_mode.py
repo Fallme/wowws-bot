@@ -81,3 +81,41 @@ def test_ai_api_config_is_persisted_and_key_is_masked(monkeypatch, tmp_path):
     saved = json.loads(config_path.read_text(encoding="utf-8"))
     assert saved["api_url"] == "https://api.example.com/v1"
     assert saved["models"] == ["glm-4v", "qwen-vl-max"]
+
+
+def test_model_listing_reads_openai_compatible_endpoint(monkeypatch, tmp_path):
+    import json as json_module
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            body = json_module.dumps({"data": [{"id": "glm-4v"}, {"id": "qwen-vl"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        names = control_server.ai_list_models(
+            f"http://127.0.0.1:{server.server_address[1]}/v1", "key")
+        assert names == ["glm-4v", "qwen-vl"]
+    finally:
+        server.shutdown()
+
+
+def test_operator_start_requires_endpoint_and_model(monkeypatch, tmp_path):
+    monkeypatch.setattr(control_server, "AI_CONFIG_PATH", tmp_path / "ai_config.json")
+    monkeypatch.setattr(control_server, "AI_OPERATOR_STATE", tmp_path / "op.json")
+    try:
+        control_server.operator_start()
+    except ValueError as error:
+        assert "接口地址" in str(error)
+    else:
+        raise AssertionError("expected ValueError")

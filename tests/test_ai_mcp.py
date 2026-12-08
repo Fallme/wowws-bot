@@ -26,6 +26,7 @@ def test_initialize_and_tool_list():
     module = load_module()
     result = run(module, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     assert result["result"]["serverInfo"]["name"] == "wows-ai-bridge"
+    assert "战舰世界 AI 操作员技能" in result["result"]["instructions"]
     result = run(module, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     names = {tool["name"] for tool in result["result"]["tools"]}
     assert {"observe_state", "screenshot", "drive", "fire"} <= names

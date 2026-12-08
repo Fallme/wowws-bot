@@ -340,3 +340,6 @@ html[data-theme="classic"] .radar-trail path{stroke:#8ef0dd!important}
 .ai-fields input{width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid rgba(127,127,127,.35);border-radius:8px;background:transparent;color:inherit;font:inherit;}
 .ai-fields input:focus{outline:none;border-color:#c9a227;}
 .ai-fields .update-check{align-self:flex-start;margin-top:2px;}
+
+.ai-actions{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0;}
+.ai-operator-log{max-height:120px;overflow:auto;margin:6px 0 0;padding:6px 8px;border-radius:8px;background:rgba(127,127,127,.12);font-size:10px;line-height:1.45;white-space:pre-wrap;}
