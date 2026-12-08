@@ -232,6 +232,17 @@ def ai_check_connectivity() -> dict:
         return failed(str(error))
     if names and not config["models"]:
         config = save_ai_config({"models": names[:8]})
+    if not names and config["models"]:
+        # An empty model list can hide quota/auth failures; verify with chat.
+        try:
+            reply = _ai_chat([{"role": "user", "content": "只回复 OK"}],
+                             timeout=20.0, max_tokens=8)
+        except Exception as ping_error:  # noqa: BLE001
+            return failed(str(ping_error))
+        return {"ok": True, "api_url": config["api_url"],
+                "latency_ms": round((time.time() - started) * 1000),
+                "models": [], "configured_models": config["models"],
+                "via": "chat", "note": f"/models 为空，已用对话接口验证：{reply[:40]}"}
     return {"ok": True, "api_url": config["api_url"],
             "latency_ms": round((time.time() - started) * 1000),
             "models": names[:8], "configured_models": config["models"],
@@ -240,9 +251,16 @@ def ai_check_connectivity() -> dict:
 
 def _http_error_text(error) -> str:
     try:
-        body = error.read().decode("utf-8", "replace")[:300]
+        raw = error.read()
     except Exception:
-        body = ""
+        raw = b""
+    body = ""
+    for encoding in ("utf-8", "gb18030", "latin-1"):
+        try:
+            body = raw.decode(encoding)[:300]
+            break
+        except UnicodeDecodeError:
+            continue
     return f"HTTP {getattr(error, 'code', '?')}: {body or getattr(error, 'reason', '')}"
 
 
