@@ -66,8 +66,9 @@
       note = "本地版本高于仓库主分支。";
     }
     text("updateNote", note);
-    link.href = commit.url || data.repo_url || link.href;
-    link.textContent = commit.url ? "打开提交" : "打开仓库";
+    var repo = String(data.repo_url || "https://github.com/Fallme/wowws-bot").replace(/\/+$/, "");
+    link.href = repo + "/issues/new";
+    link.textContent = "打开反馈";
   }
 
   function fail(error) {
