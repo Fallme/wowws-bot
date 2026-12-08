@@ -338,6 +338,38 @@ def set_update_prefs(auto_pull: bool) -> dict[str, Any]:
     return prefs
 
 
+def _system_proxy() -> str | None:
+    """Read the Windows system HTTP proxy (Clash/V2Ray etc. set this)."""
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        ) as key:
+            enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
+            if not int(enabled or 0):
+                return None
+            server, _ = winreg.QueryValueEx(key, "ProxyServer")
+    except (OSError, ValueError):
+        return None
+    server = str(server or "").strip()
+    if not server:
+        return None
+    if "=" in server:
+        parts = dict(part.split("=", 1) for part in server.split(";") if "=" in part)
+        server = (parts.get("https") or parts.get("http") or "").strip()
+    if not server:
+        return None
+    return server if "://" in server else f"http://{server}"
+
+
+def _fallback_proxy() -> str | None:
+    explicit = os.environ.get("WOWS_GIT_PROXY", "").strip()
+    return explicit or _system_proxy() or None
+
+
 def _proxy_listening(proxy_url: str) -> bool:
     try:
         without_scheme = proxy_url.split("://", 1)[-1].rstrip("/")
@@ -373,8 +405,8 @@ def apply_update() -> dict[str, Any]:
         old = _git(["rev-parse", "HEAD"], timeout=30).stdout.strip()
         fetch = _git(["fetch", "origin", "main"])
         if fetch.returncode != 0:
-            proxy = os.environ.get("WOWS_GIT_PROXY", "http://127.0.0.1:7897")
-            if _proxy_listening(proxy):
+            proxy = _fallback_proxy()
+            if proxy and _proxy_listening(proxy):
                 env = os.environ.copy()
                 env["http.proxy"] = proxy
                 env["https.proxy"] = proxy
