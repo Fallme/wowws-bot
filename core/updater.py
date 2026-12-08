@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import socket
 import sqlite3
 import subprocess
 import threading
@@ -337,6 +338,16 @@ def set_update_prefs(auto_pull: bool) -> dict[str, Any]:
     return prefs
 
 
+def _proxy_listening(proxy_url: str) -> bool:
+    try:
+        without_scheme = proxy_url.split("://", 1)[-1].rstrip("/")
+        host, _, port = without_scheme.partition(":")
+        with socket.create_connection((host, int(port)), timeout=0.5):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
 def _git(args: list[str], *, env=None, timeout: float = 120.0):
     return subprocess.run(["git", "-C", str(BASE_DIR), *args],
                           capture_output=True, text=True, timeout=timeout,
@@ -363,10 +374,11 @@ def apply_update() -> dict[str, Any]:
         fetch = _git(["fetch", "origin", "main"])
         if fetch.returncode != 0:
             proxy = os.environ.get("WOWS_GIT_PROXY", "http://127.0.0.1:7897")
-            env = os.environ.copy()
-            env["http.proxy"] = proxy
-            env["https.proxy"] = proxy
-            fetch = _git(["fetch", "origin", "main"], env=env)
+            if _proxy_listening(proxy):
+                env = os.environ.copy()
+                env["http.proxy"] = proxy
+                env["https.proxy"] = proxy
+                fetch = _git(["fetch", "origin", "main"], env=env)
         if fetch.returncode != 0:
             return {"ok": False, "error": (fetch.stderr or "git fetch 失败").strip()[:600]}
         merge = _git(["merge", "--ff-only", "origin/main"])
