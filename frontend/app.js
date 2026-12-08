@@ -209,21 +209,24 @@ init().catch(error=>toast(error.message,true));
     }catch(error){toast(error.message||"AI 模式切换失败",true);refresh();}
   }
   document.getElementById("aiCheck").onclick=async()=>{
-    const out=document.getElementById("aiCheckResult");out.textContent="检查中…";
+    const out=document.getElementById("aiCheckResult"),btn=document.getElementById("aiCheck");
+    out.textContent="检查中…";btn.disabled=true;
     try{
       const body={api_url:apiUrl.value.trim(),models:models.value};
       if(apiKey.value.trim())body.api_key=apiKey.value.trim();
       await api("/api/ai/config",{method:"POST",body:JSON.stringify(body)});
       const data=await api("/api/ai/check",{method:"POST",body:"{}"});
       out.textContent=data.ok
-        ?`连通正常 · ${data.latency_ms} ms · 模型 ${(data.models||[]).join(", ")||"—"}`
+        ?`连通正常 · ${data.latency_ms} ms · ${data.via==="chat"?"对话接口验证":"模型 "+(data.models||[]).join(", ")}${data.note?" · "+data.note:""}`
         :`连接失败：${data.error||"未知错误"}`;
       if(data.ok&&!(models.value||"").trim()&&(data.models||[]).length)models.value=data.models[0];
       await refresh();
     }catch(error){out.textContent="连接失败："+(error.message||"未知错误");}
+    finally{btn.disabled=false;}
   };
   document.getElementById("aiVisionTest").onclick=async()=>{
-    const out=document.getElementById("aiVisionResult");out.hidden=false;
+    const out=document.getElementById("aiVisionResult"),btn=document.getElementById("aiVisionTest");
+    out.hidden=false;btn.disabled=true;
     out.textContent="测试中（视觉 + 决策，约 10–60 秒）…";
     try{
       const data=await api("/api/ai/vision-test",{method:"POST",body:"{}"});
@@ -236,6 +239,7 @@ init().catch(error=>toast(error.message,true));
         d.parsed?`动作：${JSON.stringify(d.parsed)}`:`原始/错误：${(d.raw||"").slice(0,200)}`,
       ].join(String.fromCharCode(10));
     }catch(error){out.textContent="测试失败："+(error.message||"未知错误");}
+    finally{btn.disabled=false;}
   };
   chip.onclick=()=>openPanel(pop.hidden);
   close.onclick=()=>openPanel(false);

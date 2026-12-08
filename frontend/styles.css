@@ -345,3 +345,12 @@ html[data-theme="classic"] .radar-trail path{stroke:#8ef0dd!important}
 .ai-operator-log{max-height:120px;overflow:auto;margin:6px 0 0;padding:6px 8px;border-radius:8px;background:rgba(127,127,127,.12);font-size:10px;line-height:1.45;white-space:pre-wrap;}
 
 .ai-warning{margin:6px 0 8px;padding:8px 10px;border-radius:8px;font-size:11px;line-height:1.45;background:rgba(201,162,39,.14);border:1px solid rgba(201,162,39,.38);}
+
+/* AI 面板过渡动画 */
+.update-popover:not([hidden]){animation:aiPopIn .16s ease-out;}
+@keyframes aiPopIn{from{opacity:0;transform:translateY(-5px) scale(.985);}to{opacity:1;transform:none;}}
+.ai-fields input,.ai-toggle,.update-check{transition:border-color .15s ease,background-color .15s ease,transform .12s ease,opacity .15s ease;}
+.update-check:active:not(:disabled){transform:scale(.97);}
+.update-check:disabled{opacity:.55;cursor:progress;}
+#aiCheckResult,#aiVisionResult,#aiOperator{animation:aiFadeIn .2s ease-out;}
+@keyframes aiFadeIn{from{opacity:.35;}to{opacity:1;}}

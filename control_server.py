@@ -205,33 +205,64 @@ def ai_list_models(api_url: str, api_key: str = "") -> list[str]:
 def ai_check_connectivity() -> dict:
     config = load_ai_config()
     started = time.time()
-    try:
-        names = ai_list_models(config["api_url"], config["api_key"])
-    except (OSError, ValueError, urllib.error.URLError) as error:
+
+    def failed(detail: str) -> dict:
         return {"ok": False, "api_url": config["api_url"],
                 "latency_ms": round((time.time() - started) * 1000),
-                "error": str(error)}
+                "error": detail, "configured_models": config["models"]}
+
+    try:
+        names = ai_list_models(config["api_url"], config["api_key"])
+    except urllib.error.HTTPError as error:
+        if error.code not in {404, 405, 501}:
+            return failed(_http_error_text(error))
+        # Gateways often expose only /chat/completions; verify with a ping.
+        try:
+            reply = _ai_chat([{"role": "user", "content": "只回复 OK"}],
+                             timeout=20.0, max_tokens=8)
+        except Exception as ping_error:  # noqa: BLE001
+            return failed(str(ping_error))
+        if not config["models"]:
+            return failed("网关不支持 /models，且未填写模型名称")
+        return {"ok": True, "api_url": config["api_url"],
+                "latency_ms": round((time.time() - started) * 1000),
+                "models": [], "configured_models": config["models"],
+                "via": "chat", "note": f"网关不提供 /models，已用对话接口验证：{reply[:40]}"}
+    except (OSError, ValueError, urllib.error.URLError) as error:
+        return failed(str(error))
     if names and not config["models"]:
         config = save_ai_config({"models": names[:8]})
     return {"ok": True, "api_url": config["api_url"],
             "latency_ms": round((time.time() - started) * 1000),
-            "models": names[:8], "configured_models": config["models"]}
+            "models": names[:8], "configured_models": config["models"],
+            "via": "models"}
 
 
-def _ai_chat(messages: list, timeout: float = 60.0) -> str:
+def _http_error_text(error) -> str:
+    try:
+        body = error.read().decode("utf-8", "replace")[:300]
+    except Exception:
+        body = ""
+    return f"HTTP {getattr(error, 'code', '?')}: {body or getattr(error, 'reason', '')}"
+
+
+def _ai_chat(messages: list, timeout: float = 60.0, max_tokens: int = 600) -> str:
     config = load_ai_config()
     if not config["api_url"] or not config["models"]:
         raise ValueError("请先填写接口地址和模型名称")
     request = urllib.request.Request(
         f"{config['api_url'].rstrip('/')}/chat/completions",
         data=json.dumps({"model": config["models"][0], "messages": messages,
-                         "temperature": 0.1, "max_tokens": 600}).encode("utf-8"),
+                         "temperature": 0.1, "max_tokens": max_tokens}).encode("utf-8"),
         method="POST",
         headers={"Content-Type": "application/json",
                  "Authorization": f"Bearer {config['api_key']}"} if config["api_key"] else {},
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        data = json.loads(response.read() or b"{}")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            data = json.loads(response.read() or b"{}")
+    except urllib.error.HTTPError as error:
+        raise ValueError(_http_error_text(error)) from error
     message = (data.get("choices") or [{}])[0].get("message") or {}
     content = message.get("content")
     if isinstance(content, list):

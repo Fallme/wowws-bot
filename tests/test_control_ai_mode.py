@@ -204,3 +204,45 @@ def test_vision_test_sends_image_and_decision_request(monkeypatch, tmp_path):
         assert any(part.get("type") == "image_url" for part in first_message)
     finally:
         server.shutdown()
+
+
+def test_connectivity_falls_back_to_chat_when_models_is_missing(monkeypatch, tmp_path):
+    import json as json_module
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    monkeypatch.setattr(control_server, "AI_CONFIG_PATH", tmp_path / "ai_config.json")
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            body = b'{"error":"not_found"}'
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            body = json_module.dumps({"choices": [{"message": {"content": "OK"}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        control_server.save_ai_config({
+            "api_url": f"http://127.0.0.1:{server.server_address[1]}/v1",
+            "api_key": "k", "models": "custom-model",
+        })
+        result = control_server.ai_check_connectivity()
+        assert result["ok"] is True
+        assert result["via"] == "chat"
+        assert result["configured_models"] == ["custom-model"]
+    finally:
+        server.shutdown()
