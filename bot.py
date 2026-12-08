@@ -601,6 +601,12 @@ class BattleBot:
         self.last_analysis: BattleAnalysis | None = None
         self.last_movement_command = None
         self.last_movement_reason = ""
+        self.ai = None
+        try:
+            from core.ai_session import create_session
+            self.ai = create_session(self)
+        except Exception:
+            self.ai = None
 
     def rebind_window(self, hwnd) -> bool:
         """Bind capture, intervention and native input to a replacement HWND.
@@ -3023,12 +3029,22 @@ class BattleBot:
         self._unknown_since = None
 
         now = time.monotonic()
+        if self.ai is not None and self.ai.observe:
+            # AI operation owns the helm completely: the deterministic rules
+            # below are skipped for this tick. Observation mode alone still
+            # publishes the frame/state and lets the normal rules drive.
+            if self.ai.tick(analysis, now):
+                self._finish_tick(analysis)
+                return "ai"
         self._execute_rules(analysis, now)
         self._finish_tick(analysis)
         return "combat"
 
     def mark_manual_pause(self):
         """Expose a pause and release only any automation-held rudder key."""
+        ai = getattr(self, "ai", None)
+        if ai is not None:
+            ai.release(clear_queue=True)
         self._release_manual_steering()
         if hasattr(self, "_torpedo_acquisition_samples"):
             self._finish_torpedo_acquisition(None, "intervention", time.monotonic())

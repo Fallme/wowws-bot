@@ -7,6 +7,7 @@ import ctypes.wintypes
 import json
 import logging
 import os
+import secrets
 import shutil
 import signal
 import sqlite3
@@ -19,6 +20,8 @@ import webbrowser
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import urllib.error
+import urllib.request
 from urllib.parse import parse_qs, urlparse
 
 import yaml
@@ -43,6 +46,122 @@ RESUME_PATH = DATA_DIR / "resume.request"
 LOG_PATH = DATA_DIR / "runtime.log"
 CUSTOM_SHIP_PATH = DATA_DIR / "custom_ship.json"
 CUSTOM_SHIP_PRESETS_PATH = DATA_DIR / "custom_ship_presets.json"
+AI_SESSION_PATH = DATA_DIR / "ai_session.json"
+AI_CONFIG_PATH = DATA_DIR / "ai_config.json"
+AI_DEFAULT_PORT = int(os.environ.get("WOWS_AI_PORT", "8898"))
+
+
+def load_ai_config() -> dict:
+    try:
+        data = json.loads(AI_CONFIG_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    models = data.get("models", [])
+    if isinstance(models, str):
+        models = [item.strip() for item in models.replace("，", ",").split(",")]
+    if not isinstance(models, list):
+        models = []
+    return {
+        "observe": bool(data.get("observe", False)),
+        "operate": bool(data.get("operate", False)),
+        "api_url": str(data.get("api_url", "") or ""),
+        "api_key": str(data.get("api_key", "") or ""),
+        "models": [str(item).strip()[:80] for item in models if str(item).strip()][:8],
+    }
+
+
+def save_ai_config(patch: dict) -> dict:
+    config = load_ai_config()
+    config.update({key: value for key, value in patch.items() if value is not None})
+    config["operate"] = bool(config["observe"] and config["operate"])
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        temp = AI_CONFIG_PATH.with_suffix(".tmp")
+        temp.write_text(json.dumps(config), encoding="utf-8")
+        temp.replace(AI_CONFIG_PATH)
+    except OSError:
+        logger.debug("AI 配置写入失败", exc_info=True)
+    return config
+
+
+def public_ai_config(config: dict | None = None) -> dict:
+    config = load_ai_config() if config is None else config
+    return {
+        "observe": config["observe"],
+        "operate": config["operate"],
+        "api_url": config["api_url"],
+        "api_key_set": bool(config["api_key"]),
+        "models": config["models"],
+    }
+
+
+def _ai_session_file() -> dict:
+    try:
+        data = json.loads(AI_SESSION_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _ai_request(method: str, path: str, payload: dict | None = None,
+                timeout: float = 1.5):
+    session = _ai_session_file()
+    port, token = session.get("port"), session.get("token")
+    if not isinstance(port, int) or not token:
+        raise RuntimeError("ai bridge is not running")
+    body = None if payload is None else json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}", data=body, method=method,
+        headers={"Content-Type": "application/json", "X-AI-Token": str(token)},
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        raw = response.read()
+        return raw, response.headers.get("Content-Type", "")
+
+
+def ai_status() -> dict:
+    config = load_ai_config()
+    session = _ai_session_file()
+    status = {"configured": public_ai_config(config), "running": bool(session),
+              "connected": False,
+              "endpoint": f"http://127.0.0.1:{session.get('port')}" if session.get("port") else "",
+              "ai": None, "error": ""}
+    if not session:
+        return status
+    try:
+        raw, _ = _ai_request("GET", "/state", timeout=1.0)
+        status["connected"] = True
+        status["ai"] = json.loads(raw or b"{}")
+    except (OSError, ValueError, RuntimeError, urllib.error.URLError) as error:
+        status["error"] = str(error)
+    return status
+
+
+def ai_set_modes(observe: bool, operate: bool) -> dict:
+    config = save_ai_config({"observe": bool(observe),
+                             "operate": bool(observe and operate)})
+    if _ai_session_file():
+        try:
+            _ai_request("POST", "/mode", {"observe": config["observe"],
+                                          "operate": config["operate"]})
+        except (OSError, RuntimeError, urllib.error.URLError) as error:
+            logger.warning("AI 模式转发失败: %s", error)
+    return ai_status()
+
+
+def ai_update_config(payload: dict) -> dict:
+    models = payload.get("models", [])
+    if isinstance(models, str):
+        models = [item.strip() for item in models.replace("，", ",").split(",")]
+    if not isinstance(models, list):
+        raise ValueError("models must be a list or comma-separated string")
+    models = [str(item).strip()[:80] for item in models if str(item).strip()][:8]
+    api_url = str(payload.get("api_url", "") or "").strip()[:500]
+    patch = {"api_url": api_url, "models": models}
+    if payload.get("api_key") is not None:
+        patch["api_key"] = str(payload.get("api_key") or "").strip()[:500]
+    save_ai_config(patch)
+    return ai_status()
 SCREENSHOT_ROOT = BASE_DIR / "runtime" / "screenshots"
 SCREENSHOT_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 CUSTOM_SHIP_LOCK = threading.Lock()
@@ -1082,6 +1201,7 @@ class RunnerManager:
                 if path.exists():
                     path.unlink()
             env = os.environ.copy()
+            ai_config = load_ai_config()
             env.update(
                 {
                     "WOWS_SHIP": ship,
@@ -1109,6 +1229,14 @@ class RunnerManager:
                         "1" if close_game_when_done else "0"
                     ),
                     "WOWS_SHUTDOWN_WHEN_DONE": "1" if shutdown_when_done else "0",
+                    "WOWS_AI_ENABLE": "1",
+                    "WOWS_AI_PORT": str(AI_DEFAULT_PORT),
+                    "WOWS_AI_TOKEN": secrets.token_hex(16),
+                    "WOWS_AI_OBSERVE": "1" if ai_config["observe"] else "0",
+                    "WOWS_AI_OPERATE": "1" if ai_config["operate"] else "0",
+                    "WOWS_AI_API_URL": ai_config["api_url"],
+                    "WOWS_AI_API_KEY": ai_config["api_key"],
+                    "WOWS_AI_MODELS": ",".join(ai_config["models"]),
                     "PYTHONUNBUFFERED": "1",
                     "PYTHONUTF8": "1",
                 }
@@ -1616,12 +1744,36 @@ class ControlHandler(SimpleHTTPRequestHandler):
         if path == "/api/screenshots":
             self._json(screenshot_storage_status())
             return
+        if path == "/api/ai/status":
+            self._json(ai_status())
+            return
         super().do_GET()
 
     def do_POST(self):
         path = urlparse(self.path).path
         try:
             payload = self._payload()
+            if path == "/api/ai/mode":
+                observe = payload.get("observe")
+                operate = payload.get("operate")
+                if observe is None and operate is None:
+                    self._json({"ok": False, "error": "observe or operate required"},
+                               HTTPStatus.BAD_REQUEST)
+                    return
+                current = load_ai_config()
+                observe = current["observe"] if observe is None else bool(observe)
+                operate = current["operate"] if operate is None else bool(operate)
+                self._json({"ok": True, **ai_set_modes(observe, operate)})
+                return
+            if path == "/api/ai/config":
+                try:
+                    result = ai_update_config(payload)
+                except ValueError as error:
+                    self._json({"ok": False, "error": str(error)},
+                               HTTPStatus.BAD_REQUEST)
+                    return
+                self._json({"ok": True, **result})
+                return
             if path == "/api/run/start":
                 self._json({"ok": True, **RUNNER.start(payload)}, HTTPStatus.CREATED)
                 return
