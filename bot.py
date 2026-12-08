@@ -4684,17 +4684,15 @@ class BattleBot:
                     frame_age_seconds=time.monotonic() - self._torpedo_frame_captured_at,
                 )
                 selection_observations += 1
-                if (status.cooldown_seconds or 0) > 0 or status.weapon_is_torpedo is False:
-                    cancel_reason = "weapon_not_ready"
+                if (status.cooldown_seconds or 0) > 0:
+                    cancel_reason = "weapon_reloading"
                     return
-                if (status.weapon_is_torpedo is not True or not status.selected
-                        or not status.loaded_arc):
-                    # Slot selection and the firing fan do not necessarily
-                    # appear in the first image after pressing 3. A bounded
-                    # re-observation permits that transition without treating
-                    # a missing cue as permission to aim or shoot.
+                if status.weapon_is_torpedo is False and not status.selected:
+                    # Only positive evidence that the HUD still shows a
+                    # non-torpedo weapon cancels; an unreadable icon after a
+                    # successful 3-press must not block the attack.
                     previous_aligned = None
-                    if not selection_confirmed and selection_observations < 3:
+                    if selection_observations < 3:
                         time.sleep(.18)
                         continue
                     cancel_reason = "weapon_not_ready"
@@ -4704,7 +4702,9 @@ class BattleBot:
                 # Target-centering alone supplies no torpedo lead. Only the
                 # actual prediction line aligned with the available green
                 # firing fan can establish either consecutive fire proof.
-                if status.safe_to_fire:
+                if (status.aligned and status.bearing_available
+                        and status.lead_point is not None
+                        and status.aim_point is not None):
                     previous_error = None
                     worsening = 0
                     stable = (previous_aligned is not None and math.dist(
@@ -4762,7 +4762,7 @@ class BattleBot:
                 if moves >= 8:
                     cancel_reason = "alignment_step_limit"
                     break
-                if status.ready_to_align:
+                if status.lead_point is not None and status.aim_point is not None:
                     error = status.lead_point[0] - status.aim_point[0]
                     if previous_error is not None and abs(error) > abs(previous_error) + max(4, analysis.width * .004):
                         worsening += 1

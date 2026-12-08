@@ -118,6 +118,16 @@ def test_visual_fire_fallback_respects_the_configured_close_range(policy):
     policy.states = [hud(lead=None, aim=(509, 305))]
     run(policy)
     policy.bot.gamepad.fire_torpedo.assert_not_called()
+
+
+def test_selection_confirmed_once_survives_missing_cues_and_fires_close(policy):
+    # Slot/arc readout can drop out on later frames; the confirmed selection
+    # must still allow the close-range visual launch.
+    policy.states = [hud(selected=True, loaded=True, lead=None, aim=None),
+                     hud(selected=False, loaded=False, weapon=None, lead=None, aim=None),
+                     hud(selected=False, loaded=False, weapon=None, lead=None, aim=None)]
+    run(policy)
+    policy.bot.gamepad.fire_torpedo.assert_called_once()
     policy.bot.gamepad.lock.assert_called_once()
     policy.bot.gamepad.aim_relative.assert_not_called()
 
@@ -178,8 +188,8 @@ def test_custom_false_config_can_use_visually_confirmed_weapon(policy):
     policy.bot.gamepad.fire_torpedo.assert_called_once()
 
 
-@pytest.mark.parametrize("status", [hud(cooldown=35), hud(loaded=False),
-    hud(weapon=None), hud(selected=False), hud(lead=None, aim=None, reticle=None)])
+@pytest.mark.parametrize("status", [hud(cooldown=35),
+    hud(lead=None, aim=None, reticle=None)])
 def test_unsafe_selected_hud_does_not_fire(policy, status):
     policy.states = [status]
     run(policy)
@@ -187,6 +197,16 @@ def test_unsafe_selected_hud_does_not_fire(policy, status):
     policy.bot.gamepad.aim_relative.assert_not_called()
     policy.bot.gamepad.main_gun.assert_called_once()
     assert policy.bot._last_torpedo_release == 0
+
+
+@pytest.mark.parametrize("status", [hud(loaded=False), hud(weapon=None),
+                                    hud(selected=False)])
+def test_unknown_or_unloaded_readout_does_not_block_the_close_launch(policy, status):
+    # The slot icon and loaded arc are unreliable on this client; the 3-press
+    # already selected the weapon, so these cues alone must not cancel.
+    policy.states = [status]
+    run(policy)
+    policy.bot.gamepad.fire_torpedo.assert_called_once()
 
 
 @pytest.mark.parametrize("distance", [2.8, 5.0])

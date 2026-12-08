@@ -49,17 +49,17 @@ def test_slot_three_transition_gets_fresh_observation_before_being_rejected(poli
     policy.bot._try_torpedo_attack(analysis(), 1000)
 
     policy.bot.gamepad.fire_torpedo.assert_called_once()
-    assert policy.inspect.call_count == 4
+    assert policy.inspect.call_count == 3
 
 
-def test_unknown_selected_weapon_still_stops_after_three_observations(policy):
+def test_unknown_selected_weapon_still_allows_the_confirmed_launch(policy):
+    # The icon readout may stay unknown on this client; pressing 3 already
+    # selected the weapon, so an unreadable icon must not cancel the attack.
     policy.states = [hud(weapon=None, selected=False, loaded=False)]
 
     policy.bot._try_torpedo_attack(analysis(), 1000)
 
-    assert policy.inspect.call_count == 3
-    policy.bot.gamepad.fire_torpedo.assert_not_called()
-    policy.bot.gamepad.aim_relative.assert_not_called()
+    policy.bot.gamepad.fire_torpedo.assert_called_once()
 
 
 def test_explicit_reload_does_not_spend_a_selection_retry(policy):
