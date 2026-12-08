@@ -183,7 +183,7 @@ init().catch(error=>toast(error.message,true));
       const data=await api("/api/ai/status"),ai=data.ai?.ai||data.ai||{},cfg=data.configured||{},op=data.operator||{};
       observe.checked=!!cfg.observe;operate.checked=!!cfg.operate;
       if(document.activeElement!==apiUrl)apiUrl.value=cfg.api_url||"";
-      if(document.activeElement!==models)models.value=(cfg.models||[]).join(", ");
+      if(document.activeElement!==models)models.value=(cfg.models||[])[0]||"";
       apiKey.placeholder=cfg.api_key_set?"已保存（留空不修改）":"输入 API Key";
       document.getElementById("aiConn").textContent=data.connected?"已连接":"未连接";
       document.getElementById("aiEndpoint").textContent=data.endpoint||"—";
@@ -218,9 +218,24 @@ init().catch(error=>toast(error.message,true));
       out.textContent=data.ok
         ?`连通正常 · ${data.latency_ms} ms · 模型 ${(data.models||[]).join(", ")||"—"}`
         :`连接失败：${data.error||"未知错误"}`;
-      if(data.ok&&!(models.value||"").trim()&&(data.models||[]).length)models.value=data.models.join(", ");
+      if(data.ok&&!(models.value||"").trim()&&(data.models||[]).length)models.value=data.models[0];
       await refresh();
     }catch(error){out.textContent="连接失败："+(error.message||"未知错误");}
+  };
+  document.getElementById("aiVisionTest").onclick=async()=>{
+    const out=document.getElementById("aiVisionResult");out.hidden=false;
+    out.textContent="测试中（视觉 + 决策，约 10–60 秒）…";
+    try{
+      const data=await api("/api/ai/vision-test",{method:"POST",body:"{}"});
+      const v=data.vision||{},d=data.decision||{};
+      out.textContent=[
+        `模型：${data.model||"—"}`,
+        `视觉：${v.ok?"通过":"失败"} · ${v.latency_ms??"—"} ms · 来源 ${v.image_source||"—"}`,
+        v.parsed?`识别：${JSON.stringify(v.parsed)}`:`原始/错误：${(v.raw||"").slice(0,200)}`,
+        `决策：${d.ok?"通过":"失败"} · ${d.latency_ms??"—"} ms`,
+        d.parsed?`动作：${JSON.stringify(d.parsed)}`:`原始/错误：${(d.raw||"").slice(0,200)}`,
+      ].join(String.fromCharCode(10));
+    }catch(error){out.textContent="测试失败："+(error.message||"未知错误");}
   };
   chip.onclick=()=>openPanel(pop.hidden);
   close.onclick=()=>openPanel(false);

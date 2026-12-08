@@ -155,3 +155,52 @@ def test_connectivity_check_reports_models_and_saves_them(monkeypatch, tmp_path)
         assert control_server.load_ai_config()["models"] == ["local-model"]
     finally:
         server.shutdown()
+
+
+def test_vision_test_sends_image_and_decision_request(monkeypatch, tmp_path):
+    import json as json_module
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    config_path = tmp_path / "ai_config.json"
+    monkeypatch.setattr(control_server, "AI_CONFIG_PATH", config_path)
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            payload = json_module.loads(self.rfile.read(length) or b"{}")
+            calls.append(payload)
+            if len(calls) == 1:
+                content = json_module.dumps({"scene": "battle", "mode": "coop",
+                                             "own_ship_visible": True,
+                                             "enemy_visible": True, "confidence": 0.9})
+            else:
+                content = json_module.dumps({"tool": "drive",
+                                             "args": {"throttle": 1.0},
+                                             "why": "前进"})
+            body = json_module.dumps({"choices": [{"message": {"content": content}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        control_server.save_ai_config({
+            "api_url": f"http://127.0.0.1:{server.server_address[1]}/v1",
+            "api_key": "k", "models": ["vision-model"],
+        })
+        result = control_server.ai_vision_test()
+        assert result["ok"] is True
+        assert result["vision"]["parsed"]["scene"] == "battle"
+        assert result["decision"]["parsed"]["tool"] == "drive"
+        first_message = calls[0]["messages"][1]["content"]
+        assert any(part.get("type") == "image_url" for part in first_message)
+    finally:
+        server.shutdown()

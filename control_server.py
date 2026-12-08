@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes
+import base64
 import json
 import logging
 import os
@@ -58,6 +59,7 @@ AI_PRESET = {
     "api_key": "local",
     "models": [],
 }
+AI_SAMPLE_DIR = BASE_DIR / "assets" / "ai_samples"
 
 
 def load_ai_config() -> dict:
@@ -214,6 +216,122 @@ def ai_check_connectivity() -> dict:
     return {"ok": True, "api_url": config["api_url"],
             "latency_ms": round((time.time() - started) * 1000),
             "models": names[:8], "configured_models": config["models"]}
+
+
+def _ai_chat(messages: list, timeout: float = 60.0) -> str:
+    config = load_ai_config()
+    if not config["api_url"] or not config["models"]:
+        raise ValueError("请先填写接口地址和模型名称")
+    request = urllib.request.Request(
+        f"{config['api_url'].rstrip('/')}/chat/completions",
+        data=json.dumps({"model": config["models"][0], "messages": messages,
+                         "temperature": 0.1, "max_tokens": 600}).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {config['api_key']}"} if config["api_key"] else {},
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        data = json.loads(response.read() or b"{}")
+    message = (data.get("choices") or [{}])[0].get("message") or {}
+    content = message.get("content")
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content
+                          if isinstance(part, dict))
+    return str(content or "")
+
+
+def _parse_ai_json(text: str) -> dict:
+    cleaned = (text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.strip("`")
+        if cleaned.lower().startswith("json"):
+            cleaned = cleaned[4:]
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("未返回 JSON")
+    data = json.loads(cleaned[start:end + 1])
+    if not isinstance(data, dict):
+        raise ValueError("JSON 不是对象")
+    return data
+
+
+def _sample_image_bytes(name: str) -> bytes | None:
+    path = AI_SAMPLE_DIR / name
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def ai_vision_test() -> dict:
+    config = load_ai_config()
+    if not config["api_url"] or not config["models"]:
+        return {"ok": False, "error": "请先填写接口地址和模型名称",
+                "vision": None, "decision": None}
+    live = None
+    try:
+        raw, content_type = _ai_request("GET", "/screenshot?view=full&max_width=1280",
+                                        timeout=2.0)
+        if raw and (content_type.startswith("image/") or raw[:2] == b"\xff\xd8"):
+            live = raw
+    except (OSError, RuntimeError, urllib.error.URLError):
+        pass
+    image = live or _sample_image_bytes("battle.jpg")
+    source = "live" if live else "battle_sample"
+    vision = {"ok": False, "raw": "", "parsed": None, "latency_ms": None,
+              "expected_scene": "battle", "image_source": source}
+    if image:
+        encoded = base64.b64encode(image).decode("ascii")
+        prompt = (
+            "这是《战舰世界》的截图。只输出一个 JSON，不要解释："
+            '{"scene":"battle|port|results|unknown","mode":"coop|random|asymmetric|unknown",'
+            '"own_ship_visible":true,"enemy_visible":true,"confidence":0.0}'
+        )
+        started = time.time()
+        try:
+            reply = _ai_chat([
+                {"role": "system", "content": "你是战舰世界画面识别器，只输出严格 JSON。"},
+                {"role": "user", "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {
+                        "url": f"data:image/jpeg;base64,{encoded}"}},
+                ]},
+            ])
+            vision["latency_ms"] = round((time.time() - started) * 1000)
+            vision["raw"] = reply[:600]
+            vision["parsed"] = _parse_ai_json(reply)
+            scene = str(vision["parsed"].get("scene", "")).lower()
+            vision["ok"] = scene in {"battle", "port", "results", "unknown"}
+        except Exception as error:  # noqa: BLE001
+            vision["raw"] = str(error)[:600]
+    decision = {"ok": False, "raw": "", "parsed": None, "latency_ms": None}
+    state = {
+        "in_battle": True, "health": 0.55, "speed_knots": 22.0,
+        "ship": [0.42, 0.55], "heading": [1.0, 0.0],
+        "minimap_contacts": [{"kind": "enemy", "position": [0.55, 0.58]}],
+        "minimap_distance_km": 5.2, "island_distance": 0.18, "reload_ready": True,
+    }
+    tools = ["drive", "aim_relative", "select_weapon", "fire", "fire_torpedo",
+             "lock", "consumable", "stop", "none"]
+    started = time.time()
+    try:
+        reply = _ai_chat([
+            {"role": "system", "content": "你是战舰世界操作员，只输出严格 JSON 动作。"},
+            {"role": "user", "content": (
+                f"当前状态 {json.dumps(state, ensure_ascii=False)}。"
+                f"只输出一个动作 JSON：{{\"tool\":\"...\",\"args\":{{}},\"why\":\"...\"}}；"
+                f"可用工具 {', '.join(tools)}。")},
+        ])
+        decision["latency_ms"] = round((time.time() - started) * 1000)
+        decision["raw"] = reply[:600]
+        parsed = _parse_ai_json(reply)
+        tool = str(parsed.get("tool", ""))
+        decision["parsed"] = parsed
+        decision["ok"] = tool in tools and isinstance(parsed.get("args", {}), dict)
+    except Exception as error:  # noqa: BLE001
+        decision["raw"] = str(error)[:600]
+    return {"ok": bool(vision["ok"] and decision["ok"]), "model": config["models"][0],
+            "api_url": config["api_url"], "vision": vision, "decision": decision}
 
 
 def operator_status() -> dict:
@@ -1910,6 +2028,9 @@ class ControlHandler(SimpleHTTPRequestHandler):
                 return
             if path == "/api/ai/check":
                 self._json(ai_check_connectivity())
+                return
+            if path == "/api/ai/vision-test":
+                self._json(ai_vision_test())
                 return
             if path == "/api/ai/operator/start":
                 try:

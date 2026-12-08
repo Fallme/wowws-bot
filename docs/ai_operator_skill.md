@@ -70,3 +70,59 @@
 {"tool": "none", "why": "目标在装填，保持航向"}
 ```
 工具执行失败时下一轮会带 `error` 字段，换一种动作，不要重复同一个失败调用。
+
+## 十、基础场景教程示例（照此学习决策）
+
+### 例 1：开局，敌人很远，前方开阔
+状态：`in_battle=true, speed_knots=0, minimap_contacts=[] , island_distance=0.4`。
+```json
+{"tool":"drive","args":{"throttle":1.0,"rudder":0.0,"hold_ms":1200},"why":"开局全速前进，前方开阔"}
+```
+
+### 例 2：前方岛距 0.12，船头朝岸
+状态：`island_distance=0.12, movement_reason="前方岛距 0.12"`。
+```json
+{"tool":"drive","args":{"throttle":0.25,"rudder":-0.5,"hold_ms":900},"why":"接近岛岸，降到 ¼ 并向左绕行"}
+```
+
+### 例 3：主炮目标 5 km，装填就绪
+状态：`reload_ready=true, target_distance_km=5.0, target_viewport_point=[900,600]`。
+先微调准星，再锁定、开火（每轮只做一个动作）：
+```json
+{"tool":"aim_relative","args":{"dx":60,"dy":-10},"why":"把准星移向目标"}
+```
+```json
+{"tool":"lock","args":{},"why":"锁定准星附近目标"}
+```
+```json
+{"tool":"fire","args":{},"why":"准星对准后齐射"}
+```
+
+### 例 4：鱼雷，距离 3 km，敌舰在正前方
+```json
+{"tool":"select_weapon","args":{"weapon":"torpedo"},"why":"切换鱼雷"}
+```
+```json
+{"tool":"aim_relative","args":{"dx":30,"dy":0},"why":"把白线压到目标航向前方"}
+```
+```json
+{"tool":"fire_torpedo","args":{},"why":"白线对齐后发射"}
+```
+下一轮检查状态/截图：底部鱼雷格开始装填才算成功。
+
+### 例 5：血量很低，附近没有掩体
+```json
+{"tool":"drive","args":{"throttle":0.75,"rudder":0.7,"hold_ms":1200},"why":"转向脱离火力范围"}
+```
+若连续受伤且无法脱离：
+```json
+{"tool":"stop","args":{},"why":"无法脱离，交回控制台"}
+```
+
+### 例 6：场景不是战斗（港口/结算）
+```json
+{"tool":"none","why":"当前不是战斗场景，等待控制台进入下一局"}
+```
+
+### 例 7：工具失败
+若上一轮返回 `error: {"code":"rate_limited"}`，下一轮不要重复同一调用，先 `none` 等 1 秒，或换成观察动作。
