@@ -163,3 +163,20 @@ def test_stall_reverse_keeps_native_route_active_until_it_finishes():
     assert bot.opening_autopilot_active
     assert not bot.autopilot_retry_pending
     assert bot._last_movement_mode == "autopilot_reverse"
+
+
+def test_hud_loss_hands_over_to_ad_even_at_speed():
+    from types import SimpleNamespace
+    from bot import BattleBot
+
+    bot = object.__new__(BattleBot)
+    bot.intervention = SimpleNamespace(poll=lambda *_args: False,
+                                       resume_scene_pending=False)
+    bot.gamepad = object()
+    bot.opening_autopilot_active = True
+    bot.native_autopilot_abandoned = False
+    bot._autopilot_hud_lost_pending = True
+    calls = []
+    bot.request_autopilot_retry = lambda reason, **_kwargs: calls.append(reason)
+    BattleBot._execute_rules(bot, None, 1.0)
+    assert calls and "掉线" in calls[0]

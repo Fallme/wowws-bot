@@ -493,6 +493,7 @@ class BattleBot:
         self._last_flood_status_anchor = False
         self._autopilot_hud_samples = deque(maxlen=3)
         self._autopilot_hud_absent_since: float | None = None
+        self._autopilot_hud_lost_pending = False
         # A single white minimap glyph must never end the native route.  The
         # arrival decision is made only after several physically plausible,
         # fresh player-arrow samples agree that the waypoint was reached.
@@ -731,6 +732,7 @@ class BattleBot:
         self._last_flood_status_anchor = False
         self._autopilot_hud_samples.clear()
         self._autopilot_hud_absent_since = None
+        self._autopilot_hud_lost_pending = False
         self._autopilot_arrival_samples.clear()
         self._autopilot_zero_speed_since = None
         self._autopilot_stall_since = None
@@ -1269,6 +1271,7 @@ class BattleBot:
         self._autopilot_zero_speed_since = None
         self._autopilot_stall_since = None
         self._autopilot_hud_absent_since = None
+        self._autopilot_hud_lost_pending = False
         self._native_autopilot_started_at = None
         if not self.generic_center_route_active:
             self.movement.reset()
@@ -1295,6 +1298,7 @@ class BattleBot:
         self._autopilot_zero_speed_since = None
         self._autopilot_stall_since = None
         self._autopilot_hud_absent_since = None
+        self._autopilot_hud_lost_pending = False
         self.autopilot_retry_pending = True
         # The game's green route indicator can remain visible after a manual
         # forward/neutral takeover.  Never let that stale HUD re-arm native
@@ -1847,6 +1851,29 @@ class BattleBot:
                     # let an unavailable OCR backend cancel a valid route.
                     if hud_visible is not None:
                         self._autopilot_hud_samples.append(bool(hud_visible))
+                    if hud_visible is False:
+                        if self._autopilot_hud_absent_since is None:
+                            self._autopilot_hud_absent_since = time.monotonic()
+                        elif (
+                            len(self._autopilot_hud_samples) >= 3
+                            and not any(self._autopilot_hud_samples)
+                            and time.monotonic() - self._autopilot_hud_absent_since >= 6.0
+                            and self._native_autopilot_confirmed
+                            and not self.native_autopilot_abandoned
+                        ):
+                            # The game dropped the route while the ship still
+                            # had way (e.g. 7 kt), so the low-speed watchdog
+                            # never fired and A/D never took over. Three
+                            # consecutive fresh "not visible" reads are enough.
+                            self._autopilot_hud_lost_pending = True
+                            self._autopilot_hud_samples.clear()
+                            logger.warning(
+                                "[SYSTEM] 左下角“自动驾驶开启”连续消失 %.0f 秒；"
+                                "原生航线疑似掉线，准备切换小地图 A/D 驾驶",
+                                time.monotonic() - self._autopilot_hud_absent_since,
+                            )
+                    else:
+                        self._autopilot_hud_absent_since = None
                     if hud_visible is True and not self._native_autopilot_confirmed:
                         self._native_autopilot_confirmed = True
                         self._autopilot_hud_samples.clear()
@@ -3357,6 +3384,13 @@ class BattleBot:
             # accepted command while the player interacts.
             self.mark_manual_pause()
             return
+
+        if getattr(self, "_autopilot_hud_lost_pending", False):
+            self._autopilot_hud_lost_pending = False
+            if self.opening_autopilot_active and not self.native_autopilot_abandoned:
+                self.request_autopilot_retry(
+                    "原生航线掉线（左下角提示消失），交小地图 A/D 驾驶")
+                return
 
         if self._manual_intervention_active:
             source = (
