@@ -676,24 +676,34 @@ def build_match_report(max_turns=500, max_shots=10, max_mb=15) -> dict:
         lines = AI_TURNS_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         lines = []
-    for line in lines[-max_turns:]:
+    records = []
+    for line in lines:
         try:
-            record = json.loads(line)
+            records.append(json.loads(line))
         except ValueError:
             continue
+    latest_run = ""
+    for record in reversed(records):
+        if record.get("run_id"):
+            latest_run = str(record["run_id"])
+            break
+    if latest_run:
+        records = [item for item in records if str(item.get("run_id") or "") == latest_run]
+    for record in records[-max_turns:]:
         (reviews if record.get("type") == "review" else turns).append(record)
         shot = record.get("screenshot")
         if shot and len(shots) < max_shots:
             shots.append(shot)
     summary = {
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "run_id": latest_run,
         "version": updater.local_version(),
         "config": public_config,
         "local_model": local_model_status(),
         "dataset": dataset_status(),
         "reviews": reviews[-50:],
         "turns": len(turns),
-        "note": "本报告仅在本机生成，不会自动上传；请手动附加到反馈中。",
+        "note": "不会主动搜集；仅在用户点击提交时上传本次运行的精简报告。",
     }
     included, total = 0, 0
     limit = max_mb * 1024 * 1024
@@ -742,9 +752,48 @@ def submit_match_report() -> dict:
         report.update(uploaded=True, server=url, server_id=answer.get("id", ""))
     except Exception as error:  # noqa: BLE001
         report.update(uploaded=False, server=url, error=str(error)[:300])
-    report["note"] = ("已上传到训练服务器" if report.get("uploaded")
+    report["note"] = ("已上传最近一次运行报告，用于 bug 排查与训练" if report.get("uploaded")
                       else "上传失败，报告已保留在本机，可手动附加到反馈")
     return report
+
+
+def cleanup_run_records(run_id: str) -> dict:
+    """Delete this run's local turns and screenshots when the project exits."""
+    if not run_id:
+        return {"removed_turns": 0, "removed_shots": 0}
+    try:
+        lines = AI_TURNS_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    keep, removed_shots = [], []
+    removed = 0
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            keep.append(line)
+            continue
+        if str(record.get("run_id") or "") == str(run_id):
+            removed += 1
+            shot = record.get("screenshot")
+            if shot:
+                removed_shots.append(shot)
+        else:
+            keep.append(line)
+    try:
+        AI_TURNS_PATH.write_text(chr(10).join(keep) + (chr(10) if keep else ""),
+                                 encoding="utf-8")
+    except OSError:
+        pass
+    deleted = 0
+    for shot in removed_shots:
+        path = Path(shot) if Path(shot).is_absolute() else BASE_DIR / shot
+        try:
+            path.unlink(missing_ok=True)
+            deleted += 1
+        except OSError:
+            pass
+    return {"removed_turns": removed, "removed_shots": deleted}
 
 
 def operator_status() -> dict:
@@ -2288,6 +2337,7 @@ def exit_control_server(server):
             return
         _EXITING = True
     time.sleep(0.25)
+    run_id = getattr(RUNNER, "run_id", None) or os.environ.get("WOWS_RUN_ID", "")
     try:
         RUNNER.stop()
     except Exception:
@@ -2303,6 +2353,10 @@ def exit_control_server(server):
                     process.wait(timeout=2)
                 except Exception:
                     logger.warning("运行进程未能正常结束，已尝试强制终止", exc_info=True)
+    try:
+        cleanup_run_records(run_id)
+    except Exception:
+        logger.warning("退出前清理本次运行记录失败", exc_info=True)
     try:
         server.shutdown()
     except Exception:

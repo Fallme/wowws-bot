@@ -382,3 +382,47 @@ def test_submit_match_report_uploads_zip(monkeypatch, tmp_path):
         assert seen["zip"] == b"PK"
     finally:
         server.shutdown()
+
+
+def test_report_uses_latest_run_and_cleanup_removes_only_that_run(monkeypatch, tmp_path):
+    import json as json_module
+    import cv2
+    import numpy as np
+
+    turns = tmp_path / "turns.jsonl"
+    shots = tmp_path / "shots"
+    shots.mkdir()
+    monkeypatch.setattr(control_server, "AI_CONFIG_PATH", tmp_path / "ai_config.json")
+    monkeypatch.setattr(control_server, "AI_TURNS_PATH", turns)
+    monkeypatch.setattr(control_server, "AI_SHOTS_DIR", shots)
+    monkeypatch.setattr(control_server, "AI_DATASET_PATH", tmp_path / "dataset.jsonl")
+    monkeypatch.setattr(control_server, "AI_REPORT_DIR", tmp_path / "reports")
+    monkeypatch.setattr(control_server, "AI_MEMORY_PATH", tmp_path / "memory.json")
+    ok, encoded = cv2.imencode(".jpg", np.zeros((8, 8, 3), np.uint8))
+    old_shot = shots / "old.jpg"
+    new_shot = shots / "new.jpg"
+    old_shot.write_bytes(encoded.tobytes())
+    new_shot.write_bytes(encoded.tobytes())
+    turns.write_text(
+        json_module.dumps({"type": "turn", "run_id": "run-old", "turn": 1,
+                           "screenshot": str(old_shot)}) + "\n" +
+        json_module.dumps({"type": "review", "run_id": "run-old", "round": 1}) + "\n" +
+        json_module.dumps({"type": "turn", "run_id": "run-new", "turn": 1,
+                           "screenshot": str(new_shot)}) + "\n" +
+        json_module.dumps({"type": "review", "run_id": "run-new", "round": 1}) + "\n",
+        encoding="utf-8")
+
+    report = control_server.build_match_report()
+    assert report["ok"] is True
+    with __import__("zipfile").ZipFile(report["path"]) as archive:
+        summary = json_module.loads(archive.read("summary.json"))
+        payload = archive.read("turns.jsonl").decode()
+    assert summary["run_id"] == "run-new"
+    assert len([line for line in payload.splitlines() if line.strip()]) == 1
+    assert old_shot.exists() and new_shot.exists()
+
+    result = control_server.cleanup_run_records("run-new")
+    assert result["removed_turns"] == 2
+    assert old_shot.exists() and not new_shot.exists()
+    remaining = turns.read_text(encoding="utf-8")
+    assert "run-old" in remaining and "run-new" not in remaining

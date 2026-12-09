@@ -233,6 +233,8 @@ class SashMemory:
 TRAIN_TURNS_PATH = ROOT / "data" / "ai_turns.jsonl"
 TRAIN_SHOTS_DIR = ROOT / "data" / "ai_shots"
 RETENTION_DAYS = max(1, int(os.environ.get("WOWS_AI_DATA_RETENTION_DAYS", "7")))
+RUN_ID = (os.environ.get("WOWS_RUN_ID", "").strip()
+          or time.strftime("op_%Y%m%d_%H%M%S"))
 
 
 def _num_delta(new, old):
@@ -270,12 +272,13 @@ class TrainingLogger:
 
     def __init__(self, turns_path=TRAIN_TURNS_PATH, shots_dir=TRAIN_SHOTS_DIR,
                  max_shots=1000, save_every=5, perception="ocr",
-                 retention_days=RETENTION_DAYS):
+                 retention_days=RETENTION_DAYS, run_id=None):
         self.turns_path = Path(turns_path)
         self.shots_dir = Path(shots_dir)
         self.max_shots = max(0, max_shots)
         self.save_every = max(1, save_every)
         self.perception = perception
+        self.run_id = run_id or RUN_ID
         self.retention_days = max(1, int(retention_days))
         self.round_id = 0
         self.turn = 0
@@ -364,7 +367,7 @@ class TrainingLogger:
         if not self.stats or self.stats["turns"] == 0:
             return None
         review = {
-            "type": "review", "round": self.round_id,
+            "type": "review", "run_id": self.run_id, "round": self.round_id,
             "turns": self.stats["turns"], "errors": self.stats["errors"],
             "grounding": self.stats["grounding"],
             "hp_start": self.stats["hp_start"], "hp_end": self.stats["hp_end"],
@@ -407,7 +410,8 @@ class TrainingLogger:
             except OSError:
                 shot = ""
         self.pending = {
-            "type": "turn", "round": self.round_id, "turn": self.turn,
+            "type": "turn", "run_id": self.run_id,
+            "round": self.round_id, "turn": self.turn,
             "ts": round(time.time(), 3), "perception": self.perception,
             "state": _filter_state(state),
             "action": {"tool": action.get("tool"), "args": action.get("args") or {},

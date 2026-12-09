@@ -161,7 +161,7 @@
   if (submitReport) {
     submitReport.addEventListener("click", function () {
       submitReport.disabled = true;
-      submitReport.textContent = "打包中…";
+      submitReport.textContent = "提交中…";
       text("updateNote", "正在打包并提交对局报告…");
       fetch("/api/ai/report/submit", {
         method: "POST",
@@ -186,7 +186,7 @@
         })
         .finally(function () {
           submitReport.disabled = false;
-          submitReport.textContent = "提交对局报告（协助用于训练）";
+          submitReport.textContent = "提交最近一次运行报告（协助 bug 与训练）";
         });
     });
   }
