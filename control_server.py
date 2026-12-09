@@ -2118,6 +2118,21 @@ class RunnerManager:
             self._reconcile()
             if self.process is None or STOP_PATH.exists():
                 return False
+            state = self._read_runtime_state()
+            fresh = (
+                time.time() - float(state.get("updated_at") or 0) <= 5.0
+            )
+            if fresh and not PAUSE_PATH.exists() and not (
+                state.get("paused_by_user")
+                or state.get("manual_intervention_latched")
+                or state.get("manual_intervention_active")
+                or state.get("movement_mode") == "manual_pause"
+            ):
+                # A stray resume request (e.g. a keyboard-activated button on
+                # the console page) must not yank a happily running game back
+                # in front. Only honour Continue while actually paused.
+                logger.info("继续请求被忽略：当前不在暂停状态")
+                return False
             PAUSE_PATH.unlink(missing_ok=True)
             RESUME_PATH.write_text("resume", encoding="utf-8")
             # Bring the game back as soon as the user continues, so the

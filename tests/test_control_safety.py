@@ -232,3 +232,47 @@ def test_orphan_runner_is_adopted_after_panel_restart(tmp_path):
         status = manager.status()
     assert status["running"] is True
     assert manager.run_id == "r9"
+
+
+def _manager_with_state(tmp_path, state):
+    import json, time
+    store = empty_control_store()
+    store.get_run.return_value = None
+    manager = RunnerManager(store)
+    manager.process = Mock(pid=1234)
+    manager.process.poll.return_value = None
+    manager.run_id = state.get("run_id")
+    state_path = tmp_path / "state.json"
+    state_path.write_text(json.dumps({**state, "updated_at": time.time()}),
+                          encoding="utf-8")
+    return manager, state_path
+
+
+def test_resume_is_ignored_when_the_run_is_not_paused(tmp_path):
+    manager, state_path = _manager_with_state(
+        tmp_path, {"run_id": "r1", "state": "battle", "paused_by_user": False})
+    with (
+        patch("control_server.STATE_PATH", state_path),
+        patch("control_server.PAUSE_PATH", tmp_path / "pause.request"),
+        patch("control_server.RESUME_PATH", tmp_path / "resume.request"),
+        patch("control_server.STOP_PATH", tmp_path / "stop.request"),
+        patch("control_server.LOG_PATH", tmp_path / "runtime.log"),
+    ):
+        assert manager.resume() is False
+        assert not (tmp_path / "resume.request").exists()
+
+
+def test_resume_is_honoured_during_a_temporary_pause(tmp_path):
+    manager, state_path = _manager_with_state(
+        tmp_path, {"run_id": "r1", "state": "paused", "paused_by_user": True,
+                   "manual_intervention_active": True})
+    with (
+        patch("control_server.STATE_PATH", state_path),
+        patch("control_server.PAUSE_PATH", tmp_path / "pause.request"),
+        patch("control_server.RESUME_PATH", tmp_path / "resume.request"),
+        patch("control_server.STOP_PATH", tmp_path / "stop.request"),
+        patch("control_server.LOG_PATH", tmp_path / "runtime.log"),
+        patch("control_server.find_game_window", return_value=[]),
+    ):
+        assert manager.resume() is True
+        assert (tmp_path / "resume.request").exists()
