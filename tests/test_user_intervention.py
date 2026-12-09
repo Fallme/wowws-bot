@@ -440,3 +440,35 @@ def test_panel_continue_exception_expires(tmp_path):
     assert not monitor.poll(controller, now=10 + 31)
     foreground[0] = 42
     assert monitor.poll(controller, now=10 + 32)
+
+
+def test_mouse_click_after_own_key_tap_does_not_pause(monkeypatch):
+    current = [1000]
+    monitor = UserInterventionMonitor(
+        7,
+        pause_seconds=5,
+        input_tick_reader=lambda: current[0],
+        keyboard_activity_reader=lambda: True,
+        foreground_reader=lambda: 7,
+    )
+    controller = SimpleNamespace(last_injected_tick_ms=1000)
+    monitor.reset()
+    monkeypatch.setattr("core.intervention._any_key_down", lambda _hold=0.35: False)
+    current[0] = 3000  # a mouse click advanced LASTINPUTINFO after our tap
+    assert not monitor.poll(controller, now=10)
+
+
+def test_held_user_key_after_our_tap_still_pauses(monkeypatch):
+    current = [1000]
+    monitor = UserInterventionMonitor(
+        7,
+        pause_seconds=5,
+        input_tick_reader=lambda: current[0],
+        keyboard_activity_reader=lambda: True,
+        foreground_reader=lambda: 7,
+    )
+    controller = SimpleNamespace(last_injected_tick_ms=1000)
+    monitor.reset()
+    monkeypatch.setattr("core.intervention._any_key_down", lambda _hold=0.35: True)
+    current[0] = 3000
+    assert monitor.poll(controller, now=10)

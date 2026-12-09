@@ -582,7 +582,7 @@ def refresh_game_window(bot: BattleBot, *, maximize: bool = True) -> bool:
     hwnd, title, _rect = windows[0]
     if is_game_window(current) and int(hwnd) == current:
         if maximize and not is_usable_game_window(current):
-            maximize_game_window(current)
+            maximize_game_window(current, force=os.environ.get("WOWS_MAXIMIZE_WINDOW", "0") == "1")
         return True
     if is_game_window(current) and int(hwnd) != current:
         logger.info(
@@ -601,7 +601,7 @@ def refresh_game_window(bot: BattleBot, *, maximize: bool = True) -> bool:
             intervention.hwnd = int(hwnd)
             intervention.reset()
     if maximize:
-        maximize_game_window(hwnd)
+        maximize_game_window(hwnd, force=os.environ.get("WOWS_MAXIMIZE_WINDOW", "0") == "1")
     logger.info("已重新找到并绑定游戏窗口: %s (hwnd=%s)", title, hwnd)
     return True
 

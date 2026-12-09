@@ -266,13 +266,13 @@ def activate_window(hwnd):
         logger.info("[USER] 暂停期间拒绝激活游戏窗口")
         return False
     try:
-        # The user requested a consistent maximized game window whenever the
-        # automation returns to it.  SW_MAXIMIZE changes only the standard
-        # window state; no SetWindowPos/MoveWindow/drag operation is used.
+        # Never change the user's window mode or size.  Only a minimized
+        # window is restored; SW_RESTORE returns to whatever state the user
+        # had before (windowed, maximized, borderless fullscreen, etc.).
         if _interaction_paused():
             return False
-        if win32gui.IsIconic(int(hwnd)) or not ctypes.windll.user32.IsZoomed(int(hwnd)):
-            ctypes.windll.user32.ShowWindow(int(hwnd), win32con.SW_MAXIMIZE)
+        if win32gui.IsIconic(int(hwnd)):
+            ctypes.windll.user32.ShowWindow(int(hwnd), win32con.SW_RESTORE)
             time.sleep(0.18)
         # Windows blocks plain SetForegroundWindow when the automation process
         # is not the foreground owner.  Temporarily joining the foreground and
@@ -351,7 +351,8 @@ def activate_window(hwnd):
                         | win32con.SWP_NOSIZE
                         | win32con.SWP_SHOWWINDOW
                     )
-                    user32.ShowWindowAsync(int(hwnd), win32con.SW_MAXIMIZE)
+                    if win32gui.IsIconic(int(hwnd)):
+                        user32.ShowWindowAsync(int(hwnd), win32con.SW_RESTORE)
                     win32gui.SetWindowPos(
                         int(hwnd), win32con.HWND_TOPMOST, 0, 0, 0, 0, flags
                     )
@@ -374,20 +375,23 @@ def activate_window(hwnd):
         return False
 
 
-def maximize_game_window(hwnd) -> bool:
-    """Maximize on startup; foreground returns use the same standard state."""
+def maximize_game_window(hwnd, force: bool = False) -> bool:
+    """Restore the window, or maximize only when the run explicitly asks."""
     if _interaction_paused():
-        logger.info("[USER] 暂停期间拒绝最大化游戏窗口")
+        logger.info("[USER] 暂停期间拒绝调整游戏窗口")
         return False
     try:
         if not win32gui.IsWindow(int(hwnd)):
             return False
-        # This is deliberately separate from ``activate_window``.  The caller
-        # invokes it once while a run starts.  Later activation also keeps this
-        # maximized state, but never uses positional window APIs.
-        ctypes.windll.user32.ShowWindow(int(hwnd), win32con.SW_MAXIMIZE)
-        time.sleep(0.18)
-        return bool(ctypes.windll.user32.IsZoomed(int(hwnd)))
+        if force:
+            ctypes.windll.user32.ShowWindow(int(hwnd), win32con.SW_MAXIMIZE)
+            time.sleep(0.18)
+        elif win32gui.IsIconic(int(hwnd)):
+            # Only un-minimize.  The game keeps its previous mode: windowed,
+            # borderless fullscreen or exclusive fullscreen, at the user's size.
+            ctypes.windll.user32.ShowWindow(int(hwnd), win32con.SW_RESTORE)
+            time.sleep(0.18)
+        return bool(win32gui.IsWindowVisible(int(hwnd)))
     except Exception:
         return False
 

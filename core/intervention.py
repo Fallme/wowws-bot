@@ -347,6 +347,20 @@ class UserInterventionMonitor:
             return ()
 
     @classmethod
+    def _recent_automation_key(cls, controller, current_tick: int,
+                              window_ms: int = 5000) -> bool:
+        """A tick close to a recent automated key dispatch is not user input.
+
+        A mouse click or cursor move can replace LASTINPUTINFO after our key
+        tap but before the next OCR-bound poll, so the exact-tick comparison
+        misses it and the click looks like a user pause.
+        """
+        return any(
+            ((current_tick - injected_tick) & 0xFFFFFFFF) <= window_ms
+            for injected_tick in cls._automation_ticks(controller)
+        )
+
+    @classmethod
     def _matches_automation_tick(cls, controller, current_tick: int) -> bool:
         return any(
             _tick_distance(current_tick, injected_tick)
@@ -470,6 +484,14 @@ class UserInterventionMonitor:
         # game, so it must not keep extending the pause: only keyboard input
         # counts as continued work elsewhere. The explicit switch still pauses.
         if not self._keyboard_activity_reader():
+            return self.latched or now < self.pause_until
+        if (
+            self._is_game_foreground(current_foreground)
+            and not _any_key_down(0.12)
+            and self._recent_automation_key(controller, current_tick)
+        ):
+            # The transition bit belongs to our own earlier tap; a mouse click
+            # merely advanced LASTINPUTINFO before the next poll.
             return self.latched or now < self.pause_until
 
         is_automation = self._matches_automation_tick(controller, current_tick)

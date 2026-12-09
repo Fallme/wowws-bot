@@ -102,3 +102,33 @@ def test_physical_scroll_uses_same_unvirtualized_coordinates(monkeypatch):
     assert user32.physical_positions == [(1280, 1350), (120, 240)]
     assert win32con.MOUSEEVENTF_WHEEL in user32.events
 
+
+
+def test_window_restore_keeps_the_users_previous_state(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+    user32 = SimpleNamespace(ShowWindow=lambda _hwnd, command: calls.append(command))
+    monkeypatch.setattr(window.ctypes, "windll", SimpleNamespace(user32=user32))
+    monkeypatch.setattr(window.win32gui, "IsWindow", lambda _hwnd: True)
+    monkeypatch.setattr(window.win32gui, "IsIconic", lambda _hwnd: True)
+    monkeypatch.setattr(window.win32gui, "IsWindowVisible", lambda _hwnd: True)
+    monkeypatch.setattr(window.time, "sleep", lambda _seconds: None)
+
+    assert window.maximize_game_window(11) is True
+    assert calls == [win32con.SW_RESTORE]
+    assert win32con.SW_MAXIMIZE not in calls
+
+
+def test_non_minimized_window_is_not_touched(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+    user32 = SimpleNamespace(ShowWindow=lambda _hwnd, command: calls.append(command))
+    monkeypatch.setattr(window.ctypes, "windll", SimpleNamespace(user32=user32))
+    monkeypatch.setattr(window.win32gui, "IsWindow", lambda _hwnd: True)
+    monkeypatch.setattr(window.win32gui, "IsIconic", lambda _hwnd: False)
+    monkeypatch.setattr(window.win32gui, "IsWindowVisible", lambda _hwnd: True)
+
+    assert window.maximize_game_window(11) is True
+    assert calls == []

@@ -1850,6 +1850,7 @@ class RunnerManager:
                 payload.get("launcher_client", last_launch_client())
             )
             close_game_when_done = run_flag(payload, "close_game_when_done")
+            maximize_window = run_flag(payload, "maximize_window")
             ships = load_ships()
             custom_ship_name = ""
             custom_secondary_range = 0.0
@@ -1917,6 +1918,7 @@ class RunnerManager:
                     "WOWS_MAX_ROUNDS": str(int(limit_value)) if limit_type == "rounds" else "0",
                     "WOWS_DURATION_MINUTES": str(limit_value) if limit_type == "duration" else "0",
                     "WOWS_QUICK_BATTLE": "1" if quick_battle else "0",
+                    "WOWS_MAXIMIZE_WINDOW": "1" if maximize_window else "0",
                     "WOWS_INITIAL_COMPLETED_ROUNDS": str(int(resume_row["completed_rounds"])) if resume_row else "0",
                     "WOWS_INITIAL_ELAPSED_SECONDS": str(float(resume_row["duration_seconds"])) if resume_row else "0",
                     "WOWS_RESUME_EXISTING": "1" if resume_row else "0",

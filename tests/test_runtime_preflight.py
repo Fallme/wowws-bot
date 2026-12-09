@@ -2033,7 +2033,8 @@ def test_refresh_game_window_rebinds_recreated_hwnd_and_maximizes():
         assert refresh_game_window(bot)
 
     assert rebound == [22]
-    maximize.assert_called_once_with(22)
+    maximize.assert_called_once()
+    assert maximize.call_args.args[0] == 22
 
 
 def test_daily_reward_preflight_allows_lifecycle_without_movement_probe(tmp_path):
