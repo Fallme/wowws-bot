@@ -11,7 +11,7 @@
     <link rel="icon" href="/favicon.ico?v=20261105_1" sizes="any" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261105_1" />
     <link rel="manifest" href="/manifest.webmanifest?v=20261105_1" />
-    <link rel="stylesheet" href="/styles.css?v=20261208_exit" />
+    <link rel="stylesheet" href="/styles.css?v=20261209_dataset" />
     <link rel="stylesheet" href="/custom_ship.css?v=20260927_2" />
     <link rel="stylesheet" href="/themes/base.css?v=20261101_1" />
     <script>
@@ -66,10 +66,16 @@
                 <label>AI 接口地址<input type="url" id="aiApiUrl" placeholder="http://127.0.0.1:8080/v1" autocomplete="off" /></label>
                 <label>API Key<input type="password" id="aiApiKey" placeholder="留空则保留已保存的 Key" autocomplete="new-password" /></label>
                 <label>模型名称<input type="text" id="aiModels" placeholder="填写一个模型名称，例如 glm-4v" autocomplete="off" /></label>
+                <label>感知方式<select id="aiPerception"><option value="ocr">OCR（快，需可读）</option><option value="vision">视觉模型（看截图）</option></select></label>
               </div>
               <div class="ai-actions"><button type="button" class="update-check" id="aiCheck">检查连通性</button><button type="button" class="update-check" id="aiVisionTest">视觉测试</button></div>
               <p class="update-note" id="aiCheckResult">尚未检查</p>
               <pre class="ai-operator-log" id="aiVisionResult" hidden></pre>
+              <div class="ai-actions"><button type="button" class="update-check" id="aiInstallLocal">一键安装本地视觉模型（约 5GB）</button></div>
+              <p class="update-note" id="aiLocalStatus">本地视觉模型：未安装</p>
+              <pre class="ai-operator-log" id="aiLocalLog" hidden></pre>
+              <div class="ai-actions"><button type="button" class="update-check" id="aiExportDataset">导出训练数据（仅本机）</button></div>
+              <p class="update-note" id="aiDatasetStatus">训练数据：0 轮 / 0 张图 / 数据集 0 条</p>
               <p class="update-note" id="aiNote">默认关闭；开启「AI 操作」会自动启动内置 AI。</p>
               <p class="update-note" id="aiOperator">内置 AI：未运行</p>
               <pre class="ai-operator-log" id="aiOperatorLog" hidden></pre>
@@ -102,6 +108,10 @@
                 <button type="button" class="update-check" id="updateCheck">重新检查</button>
                 <a class="update-link" id="updateLink" href="https://github.com/Fallme/wowws-bot/issues/new" target="_blank" rel="noopener">打开反馈</a>
               </div>
+              <div class="update-actions">
+                <button type="button" class="update-check" id="submitReport" title="提交最近一次运行的精简报告，用于 bug 排查与训练">提交最近一次运行报告（协助 bug 与训练）</button>
+              </div>
+              <p class="update-note" id="reportNote">不会主动搜集；仅在你点击提交时上传最近一次运行的精简报告。终止项目后会清除本次运行记录，关闭后无法提交。</p>
             </div>
           </div>
           <div class="theme-picker" id="themePicker">
@@ -240,7 +250,7 @@
       </section>
     </main>
     <script src="/minimap.js?v=20261206_trail" defer></script>
-    <div class="toast" id="toast" role="status"></div><script src="/update-panel.js?v=20261208_autoupdate" defer></script><script src="/theme-switcher.js?v=20261029_2" defer></script><script src="/preparation.js?v=20261205_1" defer></script><script src="/app.js?v=20261209_exit" defer></script>
+    <div class="toast" id="toast" role="status"></div><script src="/update-panel.js?v=20261209_report" defer></script><script src="/theme-switcher.js?v=20261029_2" defer></script><script src="/preparation.js?v=20261205_1" defer></script><script src="/app.js?v=20261209_exit" defer></script>
   <dialog id="helmDialog" aria-label="海图试航" style="width:min(1100px,94vw);height:min(850px,92vh);padding:0;border:1px solid var(--line-2,#777);border-radius:9px;background:var(--surface,#fff)">
   <form method="dialog" style="height:40px;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-bottom:1px solid var(--line,#ddd);color:var(--ink,currentColor)"><strong>海图试航</strong><button type="submit" aria-label="关闭海图试航" title="关闭" style="width:28px;height:28px;padding:0;border:1px solid var(--line-2,#ccd1d2);border-radius:50%;background:var(--surface-2,#f4f5f6);color:inherit;font:20px/1 system-ui;cursor:pointer">×</button></form>
   <iframe title="模拟驾驶大地图" style="display:block;border:0;width:100%;height:calc(100% - 40px)"></iframe>

@@ -172,6 +172,12 @@ init().catch(error=>toast(error.message,true));
   const observe=document.getElementById("aiObserve"),operate=document.getElementById("aiOperate");
   const apiUrl=document.getElementById("aiApiUrl"),apiKey=document.getElementById("aiApiKey");
   const models=document.getElementById("aiModels");
+  const perception=document.getElementById("aiPerception");
+  const installLocal=document.getElementById("aiInstallLocal");
+  const localStatus=document.getElementById("aiLocalStatus");
+  const localLog=document.getElementById("aiLocalLog");
+  const exportDataset=document.getElementById("aiExportDataset");
+  const datasetStatus=document.getElementById("aiDatasetStatus");
   let timer=null;
   function openPanel(open){
     pop.hidden=!open;chip.setAttribute("aria-expanded",String(open));
@@ -184,7 +190,17 @@ init().catch(error=>toast(error.message,true));
       observe.checked=!!cfg.observe;operate.checked=!!cfg.operate;
       if(document.activeElement!==apiUrl)apiUrl.value=cfg.api_url||"";
       if(document.activeElement!==models)models.value=(cfg.models||[])[0]||"";
+      perception.value=cfg.perception||"ocr";
       apiKey.placeholder=cfg.api_key_set?"已保存（留空不修改）":"输入 API Key";
+      const local=data.local_model||{};
+      localStatus.textContent="本地视觉模型："+
+        (local.phase==="pull"?"下载中…":local.phase==="install"?"安装中…":
+         local.running?"运行中":local.installed?"已安装":"未安装")+
+        (local.detail?` · ${local.detail}`:"");
+      if(local.log_tail){localLog.hidden=false;localLog.textContent=local.log_tail;}
+      else{localLog.hidden=true;localLog.textContent="";}
+      const ds=data.dataset||{};
+      datasetStatus.textContent=`训练数据：${ds.turns||0} 轮 / ${ds.shots||0} 张图 / 数据集 ${ds.dataset||0} 条`;
       document.getElementById("aiConn").textContent=data.connected?"已连接":"未连接";
       document.getElementById("aiEndpoint").textContent=data.endpoint||"—";
       document.getElementById("aiHeartbeat").textContent=ai.heartbeat_age!=null?ai.heartbeat_age+" s":"—";
@@ -212,7 +228,8 @@ init().catch(error=>toast(error.message,true));
     const out=document.getElementById("aiCheckResult"),btn=document.getElementById("aiCheck");
     out.textContent="检查中…";btn.disabled=true;
     try{
-      const body={api_url:apiUrl.value.trim(),models:models.value};
+      const body={api_url:apiUrl.value.trim(),models:models.value,
+                  perception:perception.value};
       if(apiKey.value.trim())body.api_key=apiKey.value.trim();
       await api("/api/ai/config",{method:"POST",body:JSON.stringify(body)});
       const data=await api("/api/ai/check",{method:"POST",body:"{}"});
@@ -223,6 +240,32 @@ init().catch(error=>toast(error.message,true));
       await refresh();
     }catch(error){out.textContent="连接失败："+(error.message||"未知错误");}
     finally{btn.disabled=false;}
+  };
+  perception.onchange=async()=>{
+    try{
+      await api("/api/ai/config",{method:"POST",body:JSON.stringify({
+        api_url:apiUrl.value.trim(),models:models.value,
+        perception:perception.value})});
+      toast(perception.value==="vision"?"感知方式：视觉模型":"感知方式：OCR");
+    }catch(error){toast(error.message||"保存感知方式失败",true);}
+  };
+  exportDataset.onclick=async()=>{
+    exportDataset.disabled=true;exportDataset.textContent="导出中…";
+    try{
+      const data=await api("/api/ai/dataset/export",{method:"POST",body:"{}"});
+      toast(data.ok?`已导出 ${data.count} 条训练样本（仅本机）`:`导出失败：${data.error||data.log||"未知错误"}`,!data.ok);
+      await refresh();
+    }catch(error){toast(error.message||"导出失败",true);}
+    finally{exportDataset.disabled=false;exportDataset.textContent="导出训练数据（仅本机）";}
+  };
+  installLocal.onclick=async()=>{
+    installLocal.disabled=true;installLocal.textContent="安装中…";
+    try{
+      await api("/api/ai/local-model/install",{method:"POST",body:"{}"});
+      toast("已开始安装本地视觉模型（约 5GB），进度见下方");
+      await refresh();
+    }catch(error){toast(error.message||"启动安装失败",true);}
+    finally{installLocal.disabled=false;installLocal.textContent="一键安装本地视觉模型（约 5GB）";}
   };
   document.getElementById("aiVisionTest").onclick=async()=>{
     const out=document.getElementById("aiVisionResult"),btn=document.getElementById("aiVisionTest");

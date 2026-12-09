@@ -25,6 +25,8 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
+import cv2
+import numpy as np
 import yaml
 
 from core import updater
@@ -60,6 +62,15 @@ AI_PRESET = {
     "models": [],
 }
 AI_SAMPLE_DIR = BASE_DIR / "assets" / "ai_samples"
+LOCAL_MODEL_NAME = "qwen2.5vl:7b"
+LOCAL_MODEL_URL = "http://127.0.0.1:11434/v1"
+LOCAL_MODEL_STATE = DATA_DIR / "ai_local_model.json"
+LOCAL_MODEL_LOCK = threading.Lock()
+AI_TURNS_PATH = DATA_DIR / "ai_turns.jsonl"
+AI_SHOTS_DIR = DATA_DIR / "ai_shots"
+AI_DATASET_PATH = DATA_DIR / "ai_dataset_llamafactory.jsonl"
+AI_MEMORY_PATH = DATA_DIR / "ai_memory.json"
+AI_REPORT_DIR = DATA_DIR / "reports"
 AUTO_UPDATE_LOCK = threading.Lock()
 AUTO_UPDATE_STATE: dict = {"started": False, "result": None}
 
@@ -94,9 +105,11 @@ def load_ai_config() -> dict:
         models = [item.strip() for item in models.replace("，", ",").split(",")]
     if not isinstance(models, list):
         models = []
+    perception = str(data.get("perception") or "ocr").strip().lower()
     return {
         "observe": bool(data.get("observe", False)),
         "operate": bool(data.get("operate", False)),
+        "perception": perception if perception in {"ocr", "vision"} else "ocr",
         "api_url": str(data.get("api_url") or AI_PRESET["api_url"]).strip(),
         "api_key": str(data.get("api_key") or AI_PRESET["api_key"]).strip(),
         "models": [str(item).strip()[:80] for item in models if str(item).strip()][:8],
@@ -122,6 +135,7 @@ def public_ai_config(config: dict | None = None) -> dict:
     return {
         "observe": config["observe"],
         "operate": config["operate"],
+        "perception": config["perception"],
         "api_url": config["api_url"],
         "api_key_set": bool(config["api_key"]),
         "models": config["models"],
@@ -158,7 +172,9 @@ def ai_status() -> dict:
     status = {"configured": public_ai_config(config), "running": bool(session),
               "connected": False,
               "endpoint": f"http://127.0.0.1:{session.get('port')}" if session.get("port") else "",
-              "ai": None, "error": "", "operator": operator_status()}
+              "ai": None, "error": "", "operator": operator_status(),
+              "local_model": local_model_status(),
+              "dataset": dataset_status()}
     if not session:
         return status
     try:
@@ -199,6 +215,9 @@ def ai_update_config(payload: dict) -> dict:
     models = [str(item).strip()[:80] for item in models if str(item).strip()][:8]
     api_url = str(payload.get("api_url", "") or "").strip()[:500]
     patch = {"api_url": api_url, "models": models}
+    perception = str(payload.get("perception") or "").strip().lower()
+    if perception in {"ocr", "vision"}:
+        patch["perception"] = perception
     if payload.get("api_key") is not None:
         patch["api_key"] = str(payload.get("api_key") or "").strip()[:500]
     save_ai_config(patch)
@@ -442,6 +461,339 @@ def ai_vision_test() -> dict:
         decision["error"] = str(error)[:300]
     return {"ok": bool(vision["ok"] and decision["ok"]), "model": config["models"][0],
             "api_url": config["api_url"], "vision": vision, "decision": decision}
+
+
+def _local_model_write(state: dict) -> None:
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        LOCAL_MODEL_STATE.write_text(json.dumps(state, ensure_ascii=False),
+                                     encoding="utf-8")
+    except OSError:
+        pass
+
+
+def local_model_status() -> dict:
+    try:
+        data = json.loads(LOCAL_MODEL_STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    return {"model": LOCAL_MODEL_NAME, "installed": bool(data.get("installed")),
+            "running": bool(data.get("running")), "phase": data.get("phase", "idle"),
+            "detail": data.get("detail", ""), "log_tail": data.get("log_tail", "")}
+
+
+def _run_hidden(args, timeout=900):
+    flags = 0x08000000 if os.name == "nt" else 0
+    return subprocess.run(args, capture_output=True, text=True,
+                          timeout=timeout, creationflags=flags)
+
+
+def _install_ollama(state):
+    if shutil.which("ollama"):
+        return True
+    state.update(phase="install", detail="正在安装 Ollama…")
+    _local_model_write(state)
+    try:
+        result = _run_hidden(["winget", "install", "--id", "Ollama.Ollama", "-e",
+                              "--silent", "--accept-package-agreements",
+                              "--accept-source-agreements"], timeout=600)
+        if result.returncode == 0:
+            return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        installer = DATA_DIR / "OllamaSetup.exe"
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        urllib.request.urlretrieve("https://ollama.com/download/OllamaSetup.exe", installer)
+        result = _run_hidden([str(installer), "/S"], timeout=600)
+        return result.returncode == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _start_ollama(state):
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", 11434), timeout=1.0):
+            return True
+    except OSError:
+        pass
+    flags = 0x08000000 if os.name == "nt" else 0
+    try:
+        subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, creationflags=flags)
+    except OSError:
+        return False
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", 11434), timeout=1.0):
+                return True
+        except OSError:
+            time.sleep(1.0)
+    return False
+
+
+def start_local_model_install() -> dict:
+    status = local_model_status()
+    if status["phase"] in {"install", "pull"}:
+        return {"ok": True, **status}
+    with LOCAL_MODEL_LOCK:
+        state = {"model": LOCAL_MODEL_NAME, "installed": status["installed"],
+                 "running": True, "phase": "install", "detail": "准备安装…",
+                 "log_tail": "", "updated": time.time()}
+        _local_model_write(state)
+
+    def run():
+        lines = []
+
+        def note(detail):
+            state["detail"] = detail
+            state["updated"] = time.time()
+            state["log_tail"] = "\n".join(lines[-12:])
+            _local_model_write(state)
+
+        try:
+            if not _install_ollama(state):
+                state.update(running=False, phase="error",
+                             detail="Ollama 安装失败，请手动安装后重试")
+                _local_model_write(state)
+                return
+            note("Ollama 已安装，启动服务…")
+            if not _start_ollama(state):
+                state.update(running=False, phase="error", detail="Ollama 服务启动失败")
+                _local_model_write(state)
+                return
+            note(f"开始下载模型 {LOCAL_MODEL_NAME}（约 5GB）…")
+            state["phase"] = "pull"
+            _local_model_write(state)
+            flags = 0x08000000 if os.name == "nt" else 0
+            proc = subprocess.Popen(["ollama", "pull", LOCAL_MODEL_NAME],
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, encoding="utf-8", errors="replace",
+                                    creationflags=flags)
+            for line in proc.stdout or []:
+                line = line.strip()
+                if line:
+                    lines.append(line)
+                    note(line[:200])
+            if proc.wait() != 0:
+                state.update(running=False, phase="error", detail="模型下载失败")
+                _local_model_write(state)
+                return
+            save_ai_config({"api_url": LOCAL_MODEL_URL, "api_key": "ollama",
+                            "models": [LOCAL_MODEL_NAME]})
+            state.update(running=False, phase="done", installed=True,
+                         detail=f"已就绪：{LOCAL_MODEL_URL} · {LOCAL_MODEL_NAME}")
+            _local_model_write(state)
+        except Exception as error:  # noqa: BLE001
+            state.update(running=False, phase="error", detail=str(error)[:300])
+            _local_model_write(state)
+
+    threading.Thread(target=run, name="local-vlm-install", daemon=True).start()
+    return {"ok": True, "started": True, **local_model_status()}
+
+
+def _count_lines(path: Path) -> int:
+    try:
+        return sum(1 for _ in path.open("r", encoding="utf-8", errors="replace"))
+    except OSError:
+        return 0
+
+
+def dataset_status() -> dict:
+    return {
+        "turns": _count_lines(AI_TURNS_PATH),
+        "shots": len(list(AI_SHOTS_DIR.glob("*.jpg"))) if AI_SHOTS_DIR.exists() else 0,
+        "dataset": _count_lines(AI_DATASET_PATH),
+        "dataset_path": str(AI_DATASET_PATH),
+    }
+
+
+def export_dataset() -> dict:
+    flags = 0x08000000 if os.name == "nt" else 0
+    try:
+        result = subprocess.run(
+            [sys.executable, str(BASE_DIR / "tools" / "ai_export_dataset.py")],
+            capture_output=True, text=True, timeout=180,
+            creationflags=flags, cwd=str(BASE_DIR))
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"ok": False, "error": str(error)[:300]}
+    line = (result.stdout or "").strip().splitlines()[-1:] or [""]
+    count = 0
+    if line and line[0].startswith("exported="):
+        try:
+            count = int(line[0].split()[0].split("=", 1)[1])
+        except (IndexError, ValueError):
+            count = 0
+    return {"ok": result.returncode == 0, "count": count,
+            "output": str(AI_DATASET_PATH),
+            "log": ((result.stdout or "") + (result.stderr or ""))[-800:]}
+
+
+def _compact_turn(record):
+    state = record.get("state") or {}
+    keep = {key: state.get(key) for key in (
+        "health", "speed_knots", "ship", "heading", "island_distance",
+        "minimap_distance_km", "target_distance_km", "movement_reason",
+        "inside_capture_point", "capture_zone_label", "reload_ready",
+        "torpedoes_incoming") if key in state}
+    keep["enemies"] = len(state.get("contacts") or [])
+    return {"round": record.get("round"), "turn": record.get("turn"),
+            "ts": record.get("ts"), "perception": record.get("perception"),
+            "state": keep, "action": record.get("action"),
+            "tool_response": record.get("tool_response"),
+            "result": record.get("result")}
+
+
+def _report_image(source: Path) -> bytes | None:
+    try:
+        image = cv2.imdecode(np.frombuffer(source.read_bytes(), np.uint8),
+                             cv2.IMREAD_COLOR)
+        if image is None:
+            return None
+        height, width = image.shape[:2]
+        if width > 800:
+            image = cv2.resize(image, (800, max(1, round(height * 800 / width))),
+                               interpolation=cv2.INTER_AREA)
+        ok, encoded = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
+        return encoded.tobytes() if ok else None
+    except OSError:
+        return None
+
+
+def build_match_report(max_turns=500, max_shots=10, max_mb=15) -> dict:
+    """Package local review data for a user to attach to feedback manually."""
+    import zipfile
+    AI_REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    path = AI_REPORT_DIR / f"wows_report_{stamp}.zip"
+    config = load_ai_config()
+    public_config = {k: v for k, v in public_ai_config(config).items()
+                     if k != "api_key"}
+    reviews, turns, shots = [], [], []
+    try:
+        lines = AI_TURNS_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    records = []
+    for line in lines:
+        try:
+            records.append(json.loads(line))
+        except ValueError:
+            continue
+    latest_run = ""
+    for record in reversed(records):
+        if record.get("run_id"):
+            latest_run = str(record["run_id"])
+            break
+    if latest_run:
+        records = [item for item in records if str(item.get("run_id") or "") == latest_run]
+    for record in records[-max_turns:]:
+        (reviews if record.get("type") == "review" else turns).append(record)
+        shot = record.get("screenshot")
+        if shot and len(shots) < max_shots:
+            shots.append(shot)
+    summary = {
+        "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "run_id": latest_run,
+        "version": updater.local_version(),
+        "config": public_config,
+        "local_model": local_model_status(),
+        "dataset": dataset_status(),
+        "reviews": reviews[-50:],
+        "turns": len(turns),
+        "note": "不会主动搜集；仅在用户点击提交时上传本次运行的精简报告。",
+    }
+    included, total = 0, 0
+    limit = max_mb * 1024 * 1024
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("summary.json", json.dumps(summary, ensure_ascii=False, indent=2))
+        compact = [_compact_turn(item) for item in turns]
+        archive.writestr("turns.jsonl",
+                         chr(10).join(json.dumps(item, ensure_ascii=False) for item in compact))
+        try:
+            archive.writestr("memory.json", AI_MEMORY_PATH.read_text(encoding="utf-8"))
+        except OSError:
+            pass
+        for shot in shots:
+            source = (Path(shot) if Path(shot).is_absolute() else BASE_DIR / shot)
+            if not source.exists():
+                continue
+            payload = _report_image(source)
+            if not payload:
+                continue
+            if total + len(payload) > limit:
+                break
+            archive.writestr(f"shots/{included + 1:02d}.jpg", payload)
+            total += len(payload)
+            included += 1
+    size_mb = round(path.stat().st_size / 1024 / 1024, 2)
+    return {"ok": True, "path": str(path), "size_mb": size_mb,
+            "screenshots": included, "turns": len(turns),
+            "note": "报告仅在本机生成，可手动附加到反馈中"}
+
+
+def submit_match_report() -> dict:
+    report = build_match_report()
+    if not report.get("ok"):
+        return report
+    url = (os.environ.get("WOWS_REPORT_URL", "").strip()
+           or "https://aimemo.online/wows-telemetry/report")
+    try:
+        data = Path(report["path"]).read_bytes()
+        request = urllib.request.Request(
+            url, data=data, method="POST",
+            headers={"Content-Type": "application/zip",
+                     "X-Report-Version": updater.local_version()},
+        )
+        with urllib.request.urlopen(request, timeout=120) as response:
+            answer = json.loads(response.read() or b"{}")
+        report.update(uploaded=True, server=url, server_id=answer.get("id", ""))
+    except Exception as error:  # noqa: BLE001
+        report.update(uploaded=False, server=url, error=str(error)[:300])
+    report["note"] = ("已上传最近一次运行报告，用于 bug 排查与训练" if report.get("uploaded")
+                      else "上传失败，报告已保留在本机，可手动附加到反馈")
+    return report
+
+
+def cleanup_run_records(run_id: str) -> dict:
+    """Delete this run's local turns and screenshots when the project exits."""
+    if not run_id:
+        return {"removed_turns": 0, "removed_shots": 0}
+    try:
+        lines = AI_TURNS_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    keep, removed_shots = [], []
+    removed = 0
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            keep.append(line)
+            continue
+        if str(record.get("run_id") or "") == str(run_id):
+            removed += 1
+            shot = record.get("screenshot")
+            if shot:
+                removed_shots.append(shot)
+        else:
+            keep.append(line)
+    try:
+        AI_TURNS_PATH.write_text(chr(10).join(keep) + (chr(10) if keep else ""),
+                                 encoding="utf-8")
+    except OSError:
+        pass
+    deleted = 0
+    for shot in removed_shots:
+        path = Path(shot) if Path(shot).is_absolute() else BASE_DIR / shot
+        try:
+            path.unlink(missing_ok=True)
+            deleted += 1
+        except OSError:
+            pass
+    return {"removed_turns": removed, "removed_shots": deleted}
 
 
 def operator_status() -> dict:
@@ -1582,6 +1934,7 @@ class RunnerManager:
                     "WOWS_AI_ENABLE": "1",
                     "WOWS_AI_PORT": str(AI_DEFAULT_PORT),
                     "WOWS_AI_TOKEN": secrets.token_hex(16),
+                    "WOWS_AI_PERCEPTION": ai_config["perception"],
                     "WOWS_AI_OBSERVE": "1" if ai_config["observe"] else "0",
                     "WOWS_AI_OPERATE": "1" if ai_config["operate"] else "0",
                     "WOWS_AI_API_URL": ai_config["api_url"],
@@ -1984,6 +2337,7 @@ def exit_control_server(server):
             return
         _EXITING = True
     time.sleep(0.25)
+    run_id = getattr(RUNNER, "run_id", None) or os.environ.get("WOWS_RUN_ID", "")
     try:
         RUNNER.stop()
     except Exception:
@@ -1999,6 +2353,10 @@ def exit_control_server(server):
                     process.wait(timeout=2)
                 except Exception:
                     logger.warning("运行进程未能正常结束，已尝试强制终止", exc_info=True)
+    try:
+        cleanup_run_records(run_id)
+    except Exception:
+        logger.warning("退出前清理本次运行记录失败", exc_info=True)
     try:
         server.shutdown()
     except Exception:
@@ -2162,6 +2520,24 @@ class ControlHandler(SimpleHTTPRequestHandler):
                 return
             if path == "/api/ai/check":
                 self._json(ai_check_connectivity())
+                return
+            if path == "/api/ai/report/export":
+                self._json(build_match_report())
+                return
+            if path == "/api/ai/report/submit":
+                self._json(submit_match_report())
+                return
+            if path == "/api/ai/dataset/export":
+                self._json(export_dataset())
+                return
+            if path == "/api/ai/dataset/status":
+                self._json(dataset_status())
+                return
+            if path == "/api/ai/local-model/install":
+                self._json(start_local_model_install())
+                return
+            if path == "/api/ai/local-model/status":
+                self._json(local_model_status())
                 return
             if path == "/api/ai/vision-test":
                 self._json(ai_vision_test())

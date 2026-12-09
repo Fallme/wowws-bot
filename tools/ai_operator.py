@@ -15,8 +15,11 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import numpy as np
 from collections import deque
 from pathlib import Path
+
+import cv2
 
 ROOT = Path(__file__).resolve().parent.parent
 SESSION_PATH = ROOT / "data" / "ai_session.json"
@@ -227,7 +230,234 @@ class SashMemory:
         return {"episodes": episodes, "recent": recent}
 
 
-def system_prompt(skill, game_prompt, tools, think):
+TRAIN_TURNS_PATH = ROOT / "data" / "ai_turns.jsonl"
+TRAIN_SHOTS_DIR = ROOT / "data" / "ai_shots"
+RETENTION_DAYS = max(1, int(os.environ.get("WOWS_AI_DATA_RETENTION_DAYS", "7")))
+RUN_ID = (os.environ.get("WOWS_RUN_ID", "").strip()
+          or time.strftime("op_%Y%m%d_%H%M%S"))
+
+
+def _num_delta(new, old):
+    try:
+        if new is None or old is None:
+            return None
+        return round(float(new) - float(old), 3)
+    except (TypeError, ValueError):
+        return None
+
+
+def _moved_norm(new, old):
+    try:
+        return round(((float(new[0]) - float(old[0])) ** 2 +
+                      (float(new[1]) - float(old[1])) ** 2) ** 0.5, 4)
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _filter_state(state):
+    keys = ("tick", "in_battle", "health", "health_recognized", "speed_knots",
+            "ship", "heading", "nearest_enemy", "minimap_distance_km",
+            "target_distance_km", "target_viewport_point", "island_distance",
+            "island_avoidance_rudder", "reload_ready", "torpedoes_incoming",
+            "capture_point_distance_km", "inside_capture_point",
+            "capture_zone_label", "movement_mode", "movement_reason")
+    data = {key: state.get(key) for key in keys if key in state}
+    contacts = state.get("minimap_contacts") or []
+    data["contacts"] = contacts[:12]
+    return data
+
+
+class TrainingLogger:
+    """Append-only turn log with delayed outcome backfill and round reviews."""
+
+    def __init__(self, turns_path=TRAIN_TURNS_PATH, shots_dir=TRAIN_SHOTS_DIR,
+                 max_shots=1000, save_every=5, perception="ocr",
+                 retention_days=RETENTION_DAYS, run_id=None):
+        self.turns_path = Path(turns_path)
+        self.shots_dir = Path(shots_dir)
+        self.max_shots = max(0, max_shots)
+        self.save_every = max(1, save_every)
+        self.perception = perception
+        self.run_id = run_id or RUN_ID
+        self.retention_days = max(1, int(retention_days))
+        self.round_id = 0
+        self.turn = 0
+        self.pending = None
+        self.stats = None
+        self.last_tick = None
+        self.last_in_battle = False
+        self.shot_count = 0
+        try:
+            self.turns_path.parent.mkdir(parents=True, exist_ok=True)
+            self.shots_dir.mkdir(parents=True, exist_ok=True)
+            self._prune()
+            self.shot_count = len(list(self.shots_dir.glob("*.jpg")))
+        except OSError:
+            pass
+
+    def _prune(self):
+        """Delete unsubmitted local data older than the retention window."""
+        cutoff = time.time() - self.retention_days * 86400
+        try:
+            for shot in self.shots_dir.glob("*.jpg"):
+                if shot.stat().st_mtime < cutoff:
+                    shot.unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            lines = self.turns_path.read_text(encoding="utf-8",
+                                              errors="replace").splitlines()
+        except OSError:
+            return
+        kept = []
+        for line in lines[-20000:]:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            stamp = record.get("ts") or record.get("finished_at")
+            if isinstance(stamp, (int, float)) and stamp < cutoff:
+                continue
+            kept.append(line)
+        if len(kept) != len(lines):
+            try:
+                self.turns_path.write_text(chr(10).join(kept) + (chr(10) if kept else ""),
+                                           encoding="utf-8")
+            except OSError:
+                pass
+
+    def _append(self, record):
+        try:
+            with self.turns_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    def _new_stats(self, state):
+        contacts = state.get("minimap_contacts") or []
+        return {"hp_start": state.get("health"), "hp_end": state.get("health"),
+                "enemy_start": len(contacts), "enemy_end": len(contacts),
+                "turns": 0, "errors": 0, "grounding": 0,
+                "started_at": time.time()}
+
+    def observe(self, state):
+        """Call once per turn before acting; returns a review on a new round."""
+        tick = state.get("tick")
+        in_battle = bool(state.get("in_battle"))
+        new_round = False
+        if self.round_id == 0 and in_battle:
+            new_round = True
+        elif isinstance(tick, int) and isinstance(self.last_tick, int) and tick + 5 < self.last_tick:
+            new_round = True
+        elif in_battle and not self.last_in_battle and self.last_tick is not None:
+            new_round = True
+        review = None
+        if new_round:
+            review = self._finish_round()
+            self.round_id += 1
+            self.turn = 0
+            self.stats = self._new_stats(state)
+        self.last_tick = tick
+        self.last_in_battle = in_battle
+        if self.stats is None:
+            self.stats = self._new_stats(state)
+        return review
+
+    def _finish_round(self):
+        if not self.stats or self.stats["turns"] == 0:
+            return None
+        review = {
+            "type": "review", "run_id": self.run_id, "round": self.round_id,
+            "turns": self.stats["turns"], "errors": self.stats["errors"],
+            "grounding": self.stats["grounding"],
+            "hp_start": self.stats["hp_start"], "hp_end": self.stats["hp_end"],
+            "enemy_start": self.stats["enemy_start"],
+            "enemy_end": self.stats["enemy_end"],
+            "seconds": round(time.time() - self.stats["started_at"], 1),
+            "finished_at": time.time(),
+        }
+        self._append(review)
+        self.stats = None
+        return review
+
+    def log_turn(self, state, image_bytes, action, response, thought,
+                 latency_ms, think):
+        self._flush_pending(state)
+        if self.stats is None:
+            self.stats = self._new_stats(state)
+        self.turn += 1
+        self.stats["turns"] += 1
+        if isinstance(response, dict) and response.get("ok") is False:
+            self.stats["errors"] += 1
+        reason = str(state.get("movement_reason") or "")
+        if any(word in reason for word in ("触岸", "搁浅")):
+            self.stats["grounding"] += 1
+        self.stats["hp_end"] = state.get("health")
+        self.stats["enemy_end"] = len(state.get("minimap_contacts") or [])
+        shot = ""
+        if (image_bytes and self.shot_count < self.max_shots
+                and (think or self.turn % self.save_every == 0)):
+            name = f"round{self.round_id:03d}_turn{self.turn:05d}.jpg"
+            path = self.shots_dir / name
+            try:
+                encoded = self._compress(image_bytes)
+                path.write_bytes(encoded if encoded else image_bytes)
+                try:
+                    shot = str(path.relative_to(ROOT)).replace("\\", "/")
+                except ValueError:
+                    shot = str(path).replace("\\", "/")
+                self.shot_count += 1
+            except OSError:
+                shot = ""
+        self.pending = {
+            "type": "turn", "run_id": self.run_id,
+            "round": self.round_id, "turn": self.turn,
+            "ts": round(time.time(), 3), "perception": self.perception,
+            "state": _filter_state(state),
+            "action": {"tool": action.get("tool"), "args": action.get("args") or {},
+                       "why": action.get("why", ""), "thought": thought or ""},
+            "tool_response": response if isinstance(response, dict) else {},
+            "latency_ms": latency_ms, "screenshot": shot,
+        }
+
+    @staticmethod
+    def _compress(image_bytes):
+        try:
+            image = cv2.imdecode(np.frombuffer(image_bytes, np.uint8), cv2.IMREAD_COLOR)
+            if image is None:
+                return None
+            height, width = image.shape[:2]
+            if width > 960:
+                image = cv2.resize(image, (960, max(1, round(height * 960 / width))),
+                                   interpolation=cv2.INTER_AREA)
+            ok, encoded = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+            return encoded.tobytes() if ok else None
+        except Exception:
+            return None
+
+    def _flush_pending(self, new_state):
+        if not self.pending:
+            return
+        pending = self.pending
+        previous = pending["state"]
+        pending["result"] = {
+            "hp_delta": _num_delta(new_state.get("health"), previous.get("health")),
+            "enemy_delta": (len(new_state.get("minimap_contacts") or [])
+                            - len(previous.get("contacts") or [])),
+            "moved_norm": _moved_norm(new_state.get("ship"), previous.get("ship")),
+            "speed_after": new_state.get("speed_knots"),
+            "movement_reason_after": new_state.get("movement_reason"),
+        }
+        self._append(pending)
+        self.pending = None
+
+    def close(self, state=None):
+        if state is not None:
+            self._flush_pending(state)
+        return self._finish_round()
+
+
+def system_prompt(skill, game_prompt, tools, think, perception="ocr"):
     lines = [skill, "", game_prompt, "", "## 本机工具（每次只调用一个）"]
     for tool in tools:
         lines.append(f"- {tool['name']}: {tool.get('description', '')} "
@@ -260,6 +490,9 @@ def main():
     api_url = str(config.get("api_url", "")).strip()
     api_key = str(config.get("api_key", "")).strip()
     models = [str(item) for item in (config.get("models") or []) if str(item).strip()]
+    perception = str(config.get("perception") or "ocr").strip().lower()
+    if perception not in {"ocr", "vision"}:
+        perception = "ocr"
     if not api_url or not models:
         log("缺少接口地址或模型名称，退出")
         return 1
@@ -272,6 +505,8 @@ def main():
         log(f"初始化失败: {error}")
         return 1
     memory = SashMemory()
+    trainer = TrainingLogger(perception=perception)
+    last_state = None
     threading.Thread(target=heartbeat_loop, name="operator-heartbeat",
                      daemon=True).start()
     model_index = 0
@@ -291,26 +526,44 @@ def main():
                 time.sleep(3.0)
                 continue
             image_b64 = None
+            shot_bytes = None
             try:
-                shot, _ = bridge("GET", "/screenshot?view=full&max_width=1280")
-                image_b64 = base64.b64encode(shot).decode("ascii")
+                width = 1600 if perception == "vision" else 1280
+                shot_bytes, _ = bridge("GET", f"/screenshot?view=full&max_width={width}")
+                image_b64 = base64.b64encode(shot_bytes).decode("ascii")
             except Exception:
                 pass
+            last_state = state
+            review = trainer.observe(state)
+            if review:
+                memory.episodes.append({
+                    "at": time.strftime("%H:%M:%S"),
+                    "state": {"round": review["round"], "turns": review["turns"]},
+                    "thought": (f"对局复盘：{review['turns']} 轮，错误 {review['errors']} 次，"
+                                f"触岸 {review['grounding']} 次，HP {review['hp_start']}→{review['hp_end']}，"
+                                f"敌舰 {review['enemy_start']}→{review['enemy_end']}"),
+                    "tool": "none", "args": {}, "why": "局末复盘",
+                })
+                memory.save()
             memory.maybe_new_round(state)
             think = memory.should_think(state, last_error)
+            state_key = "state_ocr_optional" if perception == "vision" else "state"
             user_content = [{"type": "text", "text": json.dumps({
                 "memory": memory.context(),
-                "state": state,
+                state_key: state,
                 "last_error": last_error,
+                "perception": perception,
                 "mode": "think" if think else "act",
             }, ensure_ascii=False)}]
             if image_b64:
                 user_content.append({"type": "image_url", "image_url": {
                     "url": f"data:image/jpeg;base64,{image_b64}"}})
             messages = [
-                {"role": "system", "content": system_prompt(skill, game_prompt, tools, think)},
+                {"role": "system", "content": system_prompt(skill, game_prompt,
+                                                              tools, think, perception)},
                 {"role": "user", "content": user_content},
             ]
+            t_chat = time.time()
             try:
                 reply = chat(api_url, api_key, model, messages,
                              max_tokens=2600 if think else 1400)
@@ -322,19 +575,29 @@ def main():
                                  max_tokens=2600 if think else 1400)
                 else:
                     raise
+            model_latency_ms = round((time.time() - t_chat) * 1000)
             tool, args, why, thought = parse_action(reply)
             memory.record(state, tool, args, why, thought)
             if tool == "none":
+                trainer.log_turn(state, shot_bytes,
+                                 {"tool": tool, "args": args, "why": why},
+                                 {}, thought, model_latency_ms, think)
                 log(f"{model} 观察等待：{why}" + (f" // {thought[:60]}" if thought else ""))
                 time.sleep(1.2)
                 continue
             if tool == "observe_state":
+                trainer.log_turn(state, shot_bytes,
+                                 {"tool": tool, "args": args, "why": why},
+                                 {}, thought, model_latency_ms, think)
                 time.sleep(1.0)
                 continue
             result, _ = bridge("POST", f"/tools/{tool}", args)
             payload = json.loads(result or b"{}")
             ok = bool(payload.get("ok"))
             last_error = "" if ok else json.dumps(payload, ensure_ascii=False)
+            trainer.log_turn(state, shot_bytes,
+                             {"tool": tool, "args": args, "why": why},
+                             payload, thought, model_latency_ms, think)
             log(f"{model} -> {tool} {json.dumps(args, ensure_ascii=False)} "
                 f"{'OK' if ok else 'FAIL ' + last_error} // {why}"
                 + (f" [{thought[:60]}]" if thought else ""))
@@ -346,6 +609,16 @@ def main():
             log(f"{model} 失败: {error}")
             model_index += 1
             time.sleep(2.0)
+    review = trainer.close(last_state)
+    if review:
+        memory.episodes.append({
+            "at": time.strftime("%H:%M:%S"),
+            "state": {"round": review["round"], "turns": review["turns"]},
+            "thought": (f"对局复盘：{review['turns']} 轮，错误 {review['errors']} 次，"
+                        f"触岸 {review['grounding']} 次，HP {review['hp_start']}→{review['hp_end']}"),
+            "tool": "none", "args": {}, "why": "局末复盘",
+        })
+        memory.save()
     try:
         STATE_PATH.unlink(missing_ok=True)
     except OSError:

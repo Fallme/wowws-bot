@@ -7,6 +7,7 @@
   var link = document.getElementById("updateLink");
   var autoPull = document.getElementById("updateAutoPull");
   var applyButton = document.getElementById("updateApply");
+  var submitReport = document.getElementById("submitReport");
   if (!chip || !popover || !checkButton || !link) return;
 
   function text(id, value) {
@@ -155,6 +156,38 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ auto_pull: autoPull.checked })
       }).catch(function () {});
+    });
+  }
+  if (submitReport) {
+    submitReport.addEventListener("click", function () {
+      submitReport.disabled = true;
+      submitReport.textContent = "提交中…";
+      text("updateNote", "正在打包并提交对局报告…");
+      fetch("/api/ai/report/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}"
+      })
+        .then(function (response) { return response.json(); })
+        .then(function (data) {
+          if (data && data.ok && data.uploaded) {
+            text("updateNote", "报告已提交到服务器（" + data.size_mb + " MB，编号 " +
+              (data.server_id || "—") + "），感谢协助训练！");
+          } else if (data && data.ok) {
+            text("updateNote", "上传失败：" + (data.error || "未知错误") +
+              "；报告已保留在本机：" + data.path);
+          } else {
+            text("updateNote", "报告生成失败：" +
+              ((data && (data.error || data.note)) || "未知错误"));
+          }
+        })
+        .catch(function (error) {
+          text("updateNote", "报告生成失败：" + (error.message || error));
+        })
+        .finally(function () {
+          submitReport.disabled = false;
+          submitReport.textContent = "提交最近一次运行报告（协助 bug 与训练）";
+        });
     });
   }
   if (applyButton) {
