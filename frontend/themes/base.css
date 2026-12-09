@@ -284,6 +284,10 @@
   gap: 8px;
 }
 
+.update-actions + .update-actions {
+  margin-top: 8px;
+}
+
 .update-check,
 .update-link {
   flex: 1;
@@ -297,9 +301,14 @@
 }
 
 .update-check {
-  border: 1px solid var(--ink, #e8efee);
-  background: var(--ink, #e8efee);
-  color: var(--accent, #eeb54b);
+  border: 1px solid var(--line-2, #42525a);
+  background: rgba(127, 127, 127, 0.14);
+  color: var(--ink, var(--text, #e8efee));
+}
+
+.update-check:hover:not(:disabled) {
+  background: rgba(127, 127, 127, 0.22);
+  border-color: var(--muted, #778d94);
 }
 
 .update-link {

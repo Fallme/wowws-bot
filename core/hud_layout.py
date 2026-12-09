@@ -6,7 +6,11 @@ viewport ships, or the minimap. One weakly held frame is cached for all readers.
 """
 
 from dataclasses import dataclass, field
+import json
 import math
+import os
+from pathlib import Path
+import threading
 import weakref
 
 import cv2
@@ -61,6 +65,96 @@ _APPROX_RECTS = {
     "minimap": (.62, .46, 1.0, 1.0),
 }
 
+# Learned HUD regions for non-16:9 clients. When the precise transform is
+# wrong, the readers search a coarse region; wherever the digits are found,
+# the tight box is remembered per framebuffer size so later frames can crop
+# straight to it instead of re-scanning. Cached in memory, persisted to disk.
+_REGIONS_PATH = Path(os.environ.get("WOWS_HUD_REGIONS") or (
+    Path(__file__).resolve().parent.parent / "data" / "hud_regions.json"))
+_MAX_LEARNED_MISSES = 3
+_regions_lock = threading.RLock()
+_regions_cache = None
+_regions_misses = {}
+
+
+def _regions_file():
+    return Path(os.environ.get("WOWS_HUD_REGIONS") or _REGIONS_PATH)
+
+
+def _load_regions():
+    global _regions_cache
+    with _regions_lock:
+        if _regions_cache is None:
+            try:
+                raw = json.loads(_regions_file().read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw = {}
+            _regions_cache = {
+                str(key): [float(value) for value in rect]
+                for key, rect in raw.items()
+                if isinstance(rect, (list, tuple)) and len(rect) == 4
+            }
+        return _regions_cache
+
+
+def _save_regions():
+    with _regions_lock:
+        path = _regions_file()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(_regions_cache or {}, indent=1,
+                                       sort_keys=True), encoding="utf-8")
+        except OSError:
+            pass
+
+
+def _region_key(width, height, name):
+    return f"{int(width)}x{int(height)}:{name}"
+
+
+def learned_region(width, height, name):
+    return _load_regions().get(_region_key(width, height, name))
+
+
+def remember_region(width, height, name, rect):
+    """Store a normalized rect found by a coarse search for this size."""
+    x1, y1, x2, y2 = (float(value) for value in rect)
+    if width <= 0 or height <= 0 or x2 - x1 < 8 or y2 - y1 < 8:
+        return False
+    value = [max(0.0, min(1.0, x1 / width)), max(0.0, min(1.0, y1 / height)),
+             max(0.0, min(1.0, x2 / width)), max(0.0, min(1.0, y2 / height))]
+    key = _region_key(width, height, name)
+    data = _load_regions()
+    if data.get(key) == [round(v, 5) for v in value]:
+        return True
+    data[key] = [round(v, 5) for v in value]
+    _regions_misses.pop(key, None)
+    _save_regions()
+    return True
+
+
+def note_region_miss(width, height, name):
+    """Drop a remembered region after repeated failures (menus, UI overhaul)."""
+    key = _region_key(width, height, name)
+    with _regions_lock:
+        misses = _regions_misses.get(key, 0) + 1
+        _regions_misses[key] = misses
+        if misses < _MAX_LEARNED_MISSES:
+            return False
+        _regions_misses.pop(key, None)
+        removed = _load_regions().pop(key, None) is not None
+    if removed:
+        _save_regions()
+    return removed
+
+
+def reset_learned_regions():
+    global _regions_cache
+    with _regions_lock:
+        _regions_cache = {}
+        _regions_misses.clear()
+    _save_regions()
+
 
 @dataclass(frozen=True)
 class HudLayout:
@@ -107,7 +201,11 @@ class HudLayout:
         left, top, right, bottom, group = _RECTS[name]
         return self.map_rect((left * 2560, top * 1494, right * 2560, bottom * 1494), group)
 
-    def approximate_rect(self, name):
+    def crop(self, image, name):
+        x1, y1, x2, y2 = self.rect(name)
+        return image[y1:y2, x1:x2]
+
+    def approximate_rect(self, name, *, expand=1.0):
         """A generous resolution-normalized search region for OCR fallback."""
         left, top, right, bottom = _APPROX_RECTS.get(
             name, _RECTS[name][:4]
@@ -118,16 +216,41 @@ class HudLayout:
                 left - margin_x, top - margin_y,
                 right + margin_x, bottom + margin_y,
             )
+        if expand and expand != 1.0:
+            cx, cy = (left + right) / 2, (top + bottom) / 2
+            half_w, half_h = (right - left) * expand / 2, (bottom - top) * expand / 2
+            left, top = max(0.0, cx - half_w), max(0.0, cy - half_h)
+            right, bottom = min(1.0, cx + half_w), min(1.0, cy + half_h)
         return self._clip((left * self.width, top * self.height,
                            right * self.width, bottom * self.height))
 
-    def crop(self, image, name):
-        x1, y1, x2, y2 = self.rect(name)
+    def approximate_crop(self, image, name, *, expand=1.0):
+        x1, y1, x2, y2 = self.approximate_rect(name, expand=expand)
         return image[y1:y2, x1:x2]
 
-    def approximate_crop(self, image, name):
-        x1, y1, x2, y2 = self.approximate_rect(name)
-        return image[y1:y2, x1:x2]
+    def learned_rect(self, name):
+        """Last coarse-search result for this exact framebuffer size."""
+        value = learned_region(self.width, self.height, name)
+        if value is None:
+            return None
+        return self._clip((value[0] * self.width, value[1] * self.height,
+                           value[2] * self.width, value[3] * self.height))
+
+    def learned_crop(self, image, name):
+        rect = self.learned_rect(name)
+        if rect is None:
+            return None
+        return image[rect[1]:rect[3], rect[0]:rect[2]]
+
+    def remember(self, name, rect, *, pad=0):
+        """Remember a coarse-search hit; rect is in this image's pixels."""
+        x1, y1, x2, y2 = (float(value) for value in rect)
+        pad = max(0, round(pad))
+        rect = self._clip((x1 - pad, y1 - pad, x2 + pad, y2 + pad))
+        return remember_region(self.width, self.height, name, rect)
+
+    def forget_after_miss(self, name):
+        return note_region_miss(self.width, self.height, name)
 
     def diagnostics(self):
         return {"ui_scale": round(float(self.ui_scale), 3),

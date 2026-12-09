@@ -2230,10 +2230,20 @@ class Vision:
                     blocked_anchors.add(anchor)
                     continue
                 complete.extend(fractions(prefix[0] + " " + anchor[0], min(prefix[1], anchor[1])))
+            # Evidence box for remembering a coarse-search hit. Only the
+            # slash-bearing tokens and their close row neighbours count; the
+            # surrounding lower-left HUD (speed, gears) must not widen it.
+            fraction_boxes = [item[2] for item in valid if "/" in item[0]]
+            evidence = (min(box[0] for box in fraction_boxes),
+                        min(box[1] for box in fraction_boxes),
+                        max(box[2] for box in fraction_boxes),
+                        max(box[3] for box in fraction_boxes)) \
+                if fraction_boxes else (0.0, 0.0, 0.0, 0.0)
             # A complete fraction in one text box wins before any other joining.
             # In particular, ``58623/59200`` cannot absorb a separate ``7``.
             if complete:
-                return max(complete, key=lambda item: (item[1], item[0]))
+                best = max(complete, key=lambda item: (item[1], item[0]))
+                return best[0], best[1], best[2], evidence
             joined = []
             for anchor in valid:
                 if anchor in blocked_anchors or anchor[0].count("/") != 1:
@@ -2266,7 +2276,8 @@ class Vision:
                 pieces = row[start:finish + 1]
                 joined.extend(fractions(" ".join(item[0] for item in pieces),
                                         min(item[1] for item in pieces)))
-            return max(joined, key=lambda item: (item[1], item[0]), default=None)
+            best = max(joined, key=lambda item: (item[1], item[0]), default=None)
+            return None if best is None else (best[0], best[1], best[2], evidence)
 
         parsed = parse(crop, track=precise_tracking)
         if parsed is not None:
@@ -2295,13 +2306,33 @@ class Vision:
             approximate_rect_fn("health_text")
             if callable(approximate_rect_fn) and callable(rect_fn) else None
         )
+        if not precise_tracking.get("fraction"):
+            learned = (layout.learned_crop(image, "health_text")
+                       if callable(getattr(layout, "learned_crop", None)) else None)
+            if learned is not None and learned.size:
+                parsed = parse(learned)
+                if parsed is not None:
+                    return parsed[2]
+                layout.forget_after_miss("health_text")
         if (approximate_rect is not None
                 and approximate_rect != rect_fn("health_text")
                 and not precise_tracking.get("fraction")):
-            approximate = layout.approximate_crop(image, "health_text")
-            if approximate.size:
+            # Ultrawide and stretched windows shift the compact HUD away from
+            # the precise rect; widen the coarse region until the HP line is
+            # found, then remember that spot for this framebuffer size.
+            tried = set()
+            for factor in (1.0, 1.5, 2.0):
+                region = Vision._expand_rect(approximate_rect, factor, width, height)
+                if region in tried:
+                    continue
+                tried.add(region)
+                x1, y1, x2, y2 = region
+                approximate = image[y1:y2, x1:x2]
+                if approximate.size == 0:
+                    continue
                 parsed = parse(approximate)
                 if parsed is not None:
+                    Vision._remember_hit(layout, "health_text", parsed, (x1, y1))
                     return parsed[2]
                 if isinstance(backend, RapidOcrBackend):
                     fallbacks = []
@@ -2316,6 +2347,13 @@ class Vision:
                         return max(
                             fallbacks, key=lambda item: (item[1], item[0])
                         )[2]
+        if not precise_tracking.get("fraction"):
+            search_origin = (0, round(height * .55))
+            search = image[search_origin[1]:, :round(width * .5)]
+            parsed = parse(search)
+            if parsed is not None:
+                Vision._remember_hit(layout, "health_text", parsed, search_origin)
+                return parsed[2]
         return None
 
     def battle_ended(self, image):
@@ -3274,28 +3312,62 @@ class Vision:
                             continue
                 if match is None:
                     continue
+                boxes = []
+                if rect is not None:
+                    boxes.append(rect)
                 if require_engine:
-                    if rect is None or not any(
-                        cx + glyph_height * .8 <= (rect[0] + rect[2]) / 2 <= right + glyph_height * 8
-                        and top - glyph_height <= (rect[1] + rect[3]) / 2 <= bottom + glyph_height
-                        for cx, right, top, bottom, glyph_height in columns):
+                    if rect is None:
                         continue
+                    matched_columns = [
+                        column for column in columns
+                        if column[0] + column[4] * .8
+                            <= (rect[0] + rect[2]) / 2
+                            <= column[1] + column[4] * 8
+                        and column[2] - column[4]
+                            <= (rect[1] + rect[3]) / 2
+                            <= column[3] + column[4]
+                    ]
+                    if not matched_columns:
+                        continue
+                    boxes.extend((column[0], column[2], column[1], column[3])
+                                 for column in matched_columns)
+                if rect is not None:
+                    glyph_height = rect[3] - rect[1]
+                    boxes.extend(
+                        other for unit, _, other in located
+                        if other is not None and re.search(r"kts?|节", unit, re.I)
+                        and abs((other[1] + other[3] - rect[1] - rect[3]) / 2)
+                            <= glyph_height * .9
+                        and rect[0] - glyph_height * .5 <= other[0]
+                        and other[0] - rect[2] <= glyph_height * 3)
                 value = float(match.group(1).replace(",", "."))
                 if 0.0 <= value <= 75.0:
                     # The unit's last digit can be a separate ``2kts`` token
                     # overlapping ``24.2``. Prefer the complete decimal value.
-                    candidates.append((bool(re.search(r"[\.,]", match.group(1))), confidence, value))
+                    bbox = (min(box[0] for box in boxes), min(box[1] for box in boxes),
+                            max(box[2] for box in boxes), max(box[3] for box in boxes)) \
+                        if boxes else (0.0, 0.0, 0.0, 0.0)
+                    candidates.append((bool(re.search(r"[\.,]", match.group(1))),
+                                       confidence, value, bbox))
             if not candidates:
                 return None
             precision = max(item[0] for item in candidates)
             candidates = [item for item in candidates if item[0] == precision]
             if len({item[2] for item in candidates if item[1] >= .80}) > 1:
                 return None
-            return max(candidates)[1:]
+            best = max(candidates)
+            return best[1], best[2], best[3]
 
         parsed = parse(crop)
         if parsed is not None:
             return parsed[1]
+        learned = (layout.learned_crop(image, "speed")
+                   if callable(getattr(layout, "learned_crop", None)) else None)
+        if learned is not None and learned.size:
+            candidate = parse(learned, require_engine=True)
+            if candidate is not None:
+                return candidate[1]
+            layout.forget_after_miss("speed")
         fallbacks = []
         if isinstance(backend, RapidOcrBackend):
             for variant in numeric_ocr_fallback_variants(crop):
@@ -3314,10 +3386,23 @@ class Vision:
             if callable(approximate_rect_fn) and callable(rect_fn) else None
         )
         if approximate_rect is not None and approximate_rect != rect_fn("speed"):
-            approximate = layout.approximate_crop(image, "speed")
-            if approximate.size:
+            # Non-16:9 clients (ultrawide, stretched windowed mode) can push
+            # the compact HUD outside one fixed percentage crop. Widen the
+            # coarse region step by step and remember the first hit for this
+            # framebuffer size, so later frames crop straight to it.
+            tried = set()
+            for factor in (1.0, 1.5, 2.0):
+                region = Vision._expand_rect(approximate_rect, factor, width, height)
+                if region in tried:
+                    continue
+                tried.add(region)
+                x1, y1, x2, y2 = region
+                approximate = image[y1:y2, x1:x2]
+                if approximate.size == 0:
+                    continue
                 candidate = parse(approximate, require_engine=True)
                 if candidate is not None:
+                    Vision._remember_hit(layout, "speed", candidate, (x1, y1))
                     return candidate[1]
                 if isinstance(backend, RapidOcrBackend):
                     fallbacks = []
@@ -3333,9 +3418,35 @@ class Vision:
         # This is a search domain only: OCR must establish a real telegraph
         # column before any speed can be accepted. Its measured glyph sizes
         # handle UI scaling and displacement independently of framebuffer size.
-        search = image[round(height * .55):, :round(width * .36)]
+        search_origin = (0, round(height * .55))
+        search = image[search_origin[1]:, :round(width * .36)]
         candidate = parse(search, require_engine=True)
-        return None if candidate is None else candidate[1]
+        if candidate is not None:
+            Vision._remember_hit(layout, "speed", candidate, search_origin)
+            return candidate[1]
+        return None
+
+    @staticmethod
+    def _expand_rect(rect, factor, width, height):
+        x1, y1, x2, y2 = rect
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        half_w, half_h = (x2 - x1) * factor / 2, (y2 - y1) * factor / 2
+        return (max(0, round(cx - half_w)), max(0, round(cy - half_h)),
+                min(width, round(cx + half_w)), min(height, round(cy + half_h)))
+
+    @staticmethod
+    def _remember_hit(layout, name, candidate, origin):
+        """Persist the tight OCR box a coarse search had to find."""
+        remember = getattr(layout, "remember", None)
+        if not callable(remember):
+            return
+        bbox = candidate[-1] if candidate else None
+        if not bbox or bbox[2] - bbox[0] < 8 or bbox[3] - bbox[1] < 8:
+            return
+        ox, oy = origin
+        pad = max(4, round((bbox[3] - bbox[1]) * .25))
+        remember(name, (bbox[0] + ox, bbox[1] + oy, bbox[2] + ox, bbox[3] + oy),
+                 pad=pad)
 
     @staticmethod
     @perf.timed("对局计时OCR")

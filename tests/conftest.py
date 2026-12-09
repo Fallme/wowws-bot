@@ -14,6 +14,15 @@ def _no_telemetry(monkeypatch):
     monkeypatch.setenv("WOWS_TELEMETRY", "0")
 
 @pytest.fixture(autouse=True)
+def _isolated_hud_regions(monkeypatch, tmp_path):
+    """Learned OCR regions stay in a temp file and never leak between tests."""
+    import core.hud_layout as hud
+    monkeypatch.setenv("WOWS_HUD_REGIONS", str(tmp_path / "hud_regions.json"))
+    hud.reset_learned_regions()
+    yield
+    hud.reset_learned_regions()
+
+@pytest.fixture(autouse=True)
 def _no_ai_bridge(monkeypatch):
     """Tests constructing BattleBot must not bind the AI tool port."""
     monkeypatch.setenv("WOWS_AI_ENABLE", "0")
