@@ -9,6 +9,7 @@ import math
 import os
 import time
 import unicodedata
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -144,6 +145,7 @@ def _capture(hwnd=None):
         raise CaptureFault(
             f"游戏窗口截取失败: {_WINDOW_CAPTURE.last_error or 'unknown'}"
         )
+    _last_capture_size[int(hwnd)] = (image.shape[1], image.shape[0])
     return image
 
 
@@ -152,12 +154,49 @@ def _screen_origin(hwnd):
     return rect["left"], rect["top"]
 
 
+_last_capture_size = {}
+
+
+def _client_point(hwnd, point):
+    """Map a frame-local point onto the current client area, or reject it.
+
+    A click must never be dispatched outside the game window: a stale frame
+    (the port resized, the window was maximized by a resume) used to put the
+    absolute cursor over another application, and the click then switched
+    focus instead of pressing the game button.
+    """
+    rect = get_client_rect(hwnd)
+    width, height = rect["width"], rect["height"]
+    if width <= 0 or height <= 0:
+        return None
+    x, y = float(point[0]), float(point[1])
+    frame = _last_capture_size.get(int(hwnd or 0))
+    if frame and frame[0] > 0 and frame[1] > 0 and (
+            frame[0] != width or frame[1] != height):
+        x *= width / frame[0]
+        y *= height / frame[1]
+        logger.info(
+            "点击坐标按窗口尺寸换算: 帧=%sx%s 客户区=%sx%s local=(%s,%s)->(%s,%s)",
+            frame[0], frame[1], width, height, point[0], point[1],
+            round(x), round(y),
+        )
+    if not (0 <= x < width and 0 <= y < height):
+        logger.warning(
+            "拒绝越界点击: local=(%s,%s) 客户区=%sx%s；等待重新截图",
+            point[0], point[1], width, height,
+        )
+        return None
+    return rect["left"] + int(round(x)), rect["top"] + int(round(y))
+
+
 def _click_local(hwnd, point):
     if not ensure_game_window_foreground(hwnd):
         return False
     time.sleep(0.12)
-    origin_x, origin_y = _screen_origin(hwnd)
-    screen_x, screen_y = origin_x + point[0], origin_y + point[1]
+    mapped = _client_point(hwnd, point)
+    if mapped is None:
+        return False
+    screen_x, screen_y = mapped
     if physical_click(screen_x, screen_y, hwnd=hwnd):
         return True
     # Global pointer movement can be denied on a scaled multi-monitor desktop.
@@ -174,8 +213,10 @@ def _right_click_local(hwnd, point):
     if not ensure_game_window_foreground(hwnd):
         return False
     time.sleep(0.12)
-    origin_x, origin_y = _screen_origin(hwnd)
-    screen_x, screen_y = origin_x + point[0], origin_y + point[1]
+    mapped = _client_point(hwnd, point)
+    if mapped is None:
+        return False
+    screen_x, screen_y = mapped
     if physical_click(screen_x, screen_y, hwnd=hwnd, button="right"):
         return True
     logger.warning("物理右键未派发，改用窗口消息右键: local=%s", point)
@@ -1649,6 +1690,12 @@ def _ocr_name_matches(
                 allow_tier_prefix=allow_tier_prefix,
                 wanted_names=wanted_names, _retry=False)
             if matches:
+                # The retry ran on a 2x image; return boxes in original
+                # pixels or the caller computes click points off-frame.
+                matches = [
+                    (tuple(value / 2.0 for value in box), confidence, text)
+                    for box, confidence, text in matches
+                ]
                 logger.info("舰名低置信度二次识别命中: %s", full_name)
     return matches
 
@@ -1815,30 +1862,55 @@ def is_custom_ship_selected(image, full_name, backend=None, minimum_confidence=0
     return False
 
 
+def _recognize_enlarged(backend, crop):
+    """Yield OCR tokens with boxes mapped back to the original crop.
+
+    A small or windowed client renders the commander labels around 8-12 px,
+    which the OCR model reads unreliably at native size. A 2x pass recovers
+    them; dividing the boxes back keeps every caller in original-pixel
+    geometry, so click points stay correct at any window size.
+    """
+    for scale in (1.0, 2.0):
+        image = crop if scale == 1.0 else cv2.resize(
+            crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        tokens = list(backend.recognize(image) or ())
+        if scale != 1.0:
+            tokens = [
+                replace(token, box=tuple((x / scale, y / scale) for x, y in token.box))
+                if getattr(token, "box", ()) else token
+                for token in tokens
+            ]
+        yield tokens
+
+
 def is_selected_ship_without_commander(image, backend=None):
     """Read ``没有指挥官`` only from the selected ship detail panel."""
     if image is None or image.size == 0:
         return False
     backend = backend or RapidOcrBackend()
     height, width = image.shape[:2]
+    # The selected-ship detail panel sits on the right and the no-commander
+    # line renders around 32-36% of the client height (measured 1280x720
+    # window), not inside the top quarter. Cards' own warnings stay below
+    # 70%, so this band reads only the detail panel.
     panel = image[
-        int(height * 0.04) : int(height * 0.30),
-        int(width * 0.79) : width,
+        int(height * 0.04) : int(height * 0.55),
+        int(width * 0.74) : width,
     ]
     wanted = ("没有指挥官", "无指挥官")
     try:
-        tokens = list(backend.recognize(panel) or ())
+        for tokens in _recognize_enlarged(backend, panel):
+            for token in tokens:
+                text = _normalize_ship_name(token.text)
+                if token.confidence >= 0.72 and any(word in text for word in wanted):
+                    logger.info(
+                        "右上角舰船详情确认无指挥官: confidence=%.3f",
+                        token.confidence,
+                    )
+                    return True
     except Exception:
         logger.warning("指挥官状态 OCR 失败；无法证明舰船可安全入队", exc_info=True)
         return None
-    for token in tokens:
-        text = _normalize_ship_name(token.text)
-        if token.confidence >= 0.72 and any(word in text for word in wanted):
-            logger.info(
-                "右上角舰船详情确认无指挥官: confidence=%.3f",
-                token.confidence,
-            )
-            return True
     return False
 
 
@@ -1856,39 +1928,38 @@ def find_ship_card_without_commander(image, ship_key, custom_name, backend):
         names = BUILTIN_SHIP_OCR_NAMES.get(ship_key, ())
         wanted = {_normalize_ship_name(name) for name in names if name}
     try:
-        candidates = _ocr_line_candidates(
-            backend.recognize(image[top:, :]), minimum_confidence=0.72
-        )
+        for tokens in _recognize_enlarged(backend, image[top:, :]):
+            candidates = _ocr_line_candidates(tokens, minimum_confidence=0.72)
+            missing = [c for c in candidates if c["text"] in {"没有指挥官", "无指挥官"}]
+            labels = [
+                c for c in candidates
+                if any(ch.isalpha() for ch in c["text"])
+                and "指挥官" not in c["text"]
+            ]
+            for warning in missing:
+                wx1, wy1, wx2, wy2 = warning["box"]
+                wh = max(1.0, wy2 - wy1)
+                owners = []
+                for label in labels:
+                    x1, y1, x2, y2 = label["box"]
+                    scale = max(wh, y2 - y1, 1.0)
+                    dy = (y1 + y2 - wy1 - wy2) / 2
+                    dx = x2 - wx2
+                    if 0.2 * scale <= dy <= 2.2 * scale and -scale <= dx <= 12 * scale:
+                        owners.append((dy / scale + abs(dx) / scale, label))
+                if not owners:
+                    continue
+                label = min(owners, key=lambda item: item[0])[1]
+                text = label["text"]
+                if text not in wanted and not any(
+                    text == prefix + name for prefix in SHIP_TIER_PREFIXES for name in wanted
+                ):
+                    continue
+                x1, y1, x2, y2 = label["box"]
+                return (int((x1 + x2) / 2), top + int((y1 + y2) / 2))
     except Exception:
         logger.warning("下方舰船卡片指挥官 OCR 失败；本轮不召回", exc_info=True)
         return None
-    missing = [c for c in candidates if c["text"] in {"没有指挥官", "无指挥官"}]
-    labels = [
-        c for c in candidates
-        if any(ch.isalpha() for ch in c["text"])
-        and "指挥官" not in c["text"]
-    ]
-    for warning in missing:
-        wx1, wy1, wx2, wy2 = warning["box"]
-        wh = max(1.0, wy2 - wy1)
-        owners = []
-        for label in labels:
-            x1, y1, x2, y2 = label["box"]
-            scale = max(wh, y2 - y1, 1.0)
-            dy = (y1 + y2 - wy1 - wy2) / 2
-            dx = x2 - wx2
-            if 0.2 * scale <= dy <= 2.2 * scale and -scale <= dx <= 12 * scale:
-                owners.append((dy / scale + abs(dx) / scale, label))
-        if not owners:
-            continue
-        label = min(owners, key=lambda item: item[0])[1]
-        text = label["text"]
-        if text not in wanted and not any(
-            text == prefix + name for prefix in SHIP_TIER_PREFIXES for name in wanted
-        ):
-            continue
-        x1, y1, x2, y2 = label["box"]
-        return (int((x1 + x2) / 2), top + int((y1 + y2) / 2))
     return None
 
 
@@ -1898,25 +1969,113 @@ def _find_recall_commander_action(image, backend):
     search_top = int(height * 0.58)
     wanted = _normalize_ship_name("召回指挥官")
     try:
-        tokens = list(backend.recognize(image[search_top:, :]) or ())
+        for tokens in _recognize_enlarged(backend, image[search_top:, :]):
+            matches = []
+            for token in tokens:
+                geometry = _token_geometry(token)
+                if token.confidence < 0.72 or geometry is None:
+                    continue
+                if wanted not in _normalize_ship_name(token.text):
+                    continue
+                x1, y1, x2, y2 = geometry
+                matches.append(
+                    (
+                        float(token.confidence),
+                        (int((x1 + x2) / 2), search_top + int((y1 + y2) / 2)),
+                    )
+                )
+            if matches:
+                return max(matches, key=lambda item: item[0])[1]
     except Exception:
         logger.warning("召回指挥官菜单 OCR 失败；本轮不点击", exc_info=True)
         return None
-    matches = []
-    for token in tokens:
-        geometry = _token_geometry(token)
-        if token.confidence < 0.72 or geometry is None:
-            continue
-        if wanted not in _normalize_ship_name(token.text):
-            continue
-        x1, y1, x2, y2 = geometry
-        matches.append(
-            (
-                float(token.confidence),
-                (int((x1 + x2) / 2), search_top + int((y1 + y2) / 2)),
-            )
-        )
-    return max(matches, default=(0.0, None), key=lambda item: item[0])[1]
+    return None
+
+
+def is_container_overlay(image, backend=None):
+    """A container/reward panel is covering the port.
+
+    The panel looks like a port to the coarse classifier (bottom teal button,
+    right panel, dark background) but has no ship carousel, so ship selection
+    scrolls and clicks for tens of seconds and then fails. Positive evidence:
+    ``返回港口`` together with a container heading.
+    """
+    if image is None or not hasattr(image, "size") or image.size == 0:
+        return False
+    backend = backend or RapidOcrBackend()
+    try:
+        tokens = list(backend.recognize(image) or ())
+    except Exception:
+        logger.warning("补给箱页面 OCR 失败；本轮不判定", exc_info=True)
+        return False
+    texts = [
+        _normalize_ship_name(token.text)
+        for token in tokens
+        if float(token.confidence) >= 0.58
+    ]
+    combined = "".join(texts)
+    has_container = any(word in combined for word in (
+        _normalize_ship_name("打开所有补给箱"),
+        _normalize_ship_name("补给箱"),
+        _normalize_ship_name("圣诞老人的礼物"),
+    ))
+    return has_container and (
+        _normalize_ship_name("返回港口") in combined
+        or _normalize_ship_name("打开所有补给箱") in combined
+    )
+
+
+def container_overlay_exit_point(image, backend=None):
+    """Return the ``返回港口`` button centre on a container overlay."""
+    if image is None or not hasattr(image, "size") or image.size == 0:
+        return None
+    backend = backend or RapidOcrBackend()
+    try:
+        tokens = list(backend.recognize(image) or ())
+    except Exception:
+        return None
+    height, width = image.shape[:2]
+    wanted = _normalize_ship_name("返回港口")
+    for scale in (1.0, 2.0):
+        for token in tokens:
+            text = _normalize_ship_name(token.text)
+            geometry = _token_geometry(token)
+            if geometry is None or token.confidence < 0.58 or wanted not in text:
+                continue
+            x1, y1, x2, y2 = geometry
+            cx, cy = (x1 + x2) / 2 / scale, (y1 + y2) / 2 / scale
+            if cx <= width * 0.35 and cy <= height * 0.25:
+                return int(cx), int(cy)
+        if scale == 1.0:
+            tokens = list(backend.recognize(cv2.resize(
+                image, None, fx=2.0, fy=2.0,
+                interpolation=cv2.INTER_CUBIC)) or ())
+    return None
+
+
+def dismiss_container_overlay(hwnd, image=None, *, backend=None,
+                              should_abort=None, escape_action=None,
+                              vision=None):
+    """Leave a container panel without opening any box."""
+    if _operation_paused(should_abort):
+        return False
+    image = image if image is not None else _capture(hwnd)
+    point = container_overlay_exit_point(image, backend)
+    if point is not None and _click_local(hwnd, point):
+        logger.info("补给箱页面：已点击“返回港口”: local=%s", point)
+        time.sleep(0.9)
+        return True
+    if escape_action is not None:
+        if _operation_paused(should_abort) or not ensure_game_window_foreground(hwnd):
+            return False
+        try:
+            logger.info("补给箱页面：未定位“返回港口”，按 Esc 关闭")
+            escape_action()
+            time.sleep(0.9)
+            return True
+        except Exception:
+            logger.warning("补给箱页面 Esc 关闭失败", exc_info=True)
+    return False
 
 
 def ensure_selected_ship_commander(

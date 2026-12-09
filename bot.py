@@ -3342,8 +3342,16 @@ class BattleBot:
         return None
 
     def _execute_rules(self, analysis: BattleAnalysis, now: float):
-        if (self.intervention.poll(self.gamepad, now)
-                or getattr(self.intervention, "resume_scene_pending", False) is True):
+        paused = bool(self.intervention.poll(self.gamepad, now))
+        if not paused and getattr(self.intervention, "resume_scene_pending", False):
+            # A Web resume consumed during combat has already been followed by
+            # this frame's fresh analysis, which is the scene re-verification
+            # the gate asks for. The lifecycle gate is not guaranteed to run
+            # again while driving, so clearing the flag here is what lets the
+            # Continue button actually resume combat instead of freezing the
+            # tick forever.
+            self.intervention.resume_scene_pending = False
+        if paused:
             # Freeze command generation only. Do not release rudder or change
             # the latched engine telegraph: the ship keeps executing the last
             # accepted command while the player interacts.
@@ -3388,7 +3396,7 @@ class BattleBot:
         self._try_torpedo_attack(analysis, now)
         if self._shore_hold:
             return
-        if getattr(self.intervention, "command_generation_paused", lambda: False)():
+        if self._intervention_command_paused():
             return
         if not receipt_only and time.monotonic() - torpedo_started > .5:
             # Aiming changes the camera and may take several fresh frames.
@@ -4297,7 +4305,16 @@ class BattleBot:
         if self.intervention.poll(self.gamepad, time.monotonic()):
             self.mark_manual_pause()
             return True
-        return self.intervention.command_generation_paused()
+        return self._intervention_command_paused()
+
+    def _intervention_command_paused(self) -> bool:
+        check = getattr(self.intervention, "command_generation_paused", None)
+        if not callable(check):
+            return False
+        try:
+            return bool(check(controller=getattr(self, "gamepad", None)))
+        except TypeError:
+            return bool(check())
 
     def _torpedo_enabled(self):
         return (self.strategy.get("auto_torpedo", True)
@@ -5075,7 +5092,7 @@ class BattleBot:
     def manual_intervention_active(self) -> bool:
         return bool(
             self._manual_intervention_active
-            or self.intervention.command_generation_paused()
+            or self._intervention_command_paused()
         )
 
     @property

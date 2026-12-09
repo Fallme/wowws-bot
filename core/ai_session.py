@@ -368,6 +368,8 @@ class AISession:
         check = getattr(intervention, "command_generation_paused", None)
         if callable(check):
             try:
+                return bool(check(controller=getattr(self.bot, "gamepad", None)))
+            except TypeError:
                 return bool(check())
             except Exception:
                 return False

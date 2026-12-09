@@ -558,6 +558,18 @@ class KeyboardController:
     def recent_injected_key_ticks_ms(self):
         return tuple(getattr(self.device, "recent_injected_key_ticks_ms", ()))
 
+    @property
+    def held_virtual_keys(self) -> frozenset:
+        """Virtual-key codes this controller is holding on purpose.
+
+        A/D steering is a held key, so the user-intervention monitor must not
+        count it as the player holding a key (that paused the bot every time
+        it steered by itself).
+        """
+        with self._rudder_lock:
+            key = self._rudder_key
+        return frozenset((VK[key],)) if key in VK else frozenset()
+
     def pause_automation(self):
         """Release the held rudder; leave the engine telegraph unchanged."""
         self.release_steering()

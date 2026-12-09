@@ -426,3 +426,40 @@ def test_report_uses_latest_run_and_cleanup_removes_only_that_run(monkeypatch, t
     assert old_shot.exists() and not new_shot.exists()
     remaining = turns.read_text(encoding="utf-8")
     assert "run-old" in remaining and "run-new" not in remaining
+
+
+def test_connectivity_reports_only_the_configured_model(monkeypatch, tmp_path):
+    import json as json_module
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    monkeypatch.setattr(control_server, "AI_CONFIG_PATH", tmp_path / "ai_config.json")
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            body = json_module.dumps({"data": [
+                {"id": "cn:deepseek-v4.1-flash"},
+                {"id": "cn:other-model"},
+            ]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        control_server.save_ai_config({
+            "api_url": f"http://127.0.0.1:{server.server_address[1]}/v1",
+            "api_key": "k", "models": ["cn:deepseek-v4.1-flash"],
+        })
+        result = control_server.ai_check_connectivity()
+        assert result["ok"] is True
+        assert result["models"] == ["cn:deepseek-v4.1-flash"]
+        assert result["configured_models"] == ["cn:deepseek-v4.1-flash"]
+    finally:
+        server.shutdown()

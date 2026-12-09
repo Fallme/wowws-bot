@@ -57,6 +57,7 @@ from core.window import (
 )
 from port_navigator import (
     claim_daily_reward,
+    dismiss_container_overlay,
     dismiss_port_exit_confirmation,
     enter_battle,
     ensure_selected_ship_commander,
@@ -65,6 +66,7 @@ from port_navigator import (
     dismiss_battle_survey,
     handle_post_battle,
     in_battle_type_selector,
+    is_container_overlay,
     is_early_exit_confirmation_page,
     quick_death_leave_hint_visible,
     is_battle_survey_page,
@@ -805,6 +807,11 @@ def restore_game_foreground_after_pause(bot: BattleBot, source: str) -> bool:
         return False
     logger.info("[SYSTEM] %s，尝试恢复《战舰世界》前台", source)
     if ensure_bound_game_foreground(bot):
+        # The user's window-mode choice is "保持最大"; a pause often leaves the
+        # game restored to its small window, so re-apply it on every resume
+        # instead of only at process start.
+        if os.environ.get("WOWS_MAXIMIZE_WINDOW", "0") == "1":
+            maximize_game_window(int(getattr(bot, "hwnd", 0) or 0), force=True)
         logger.info("[SYSTEM] 游戏前台已恢复，下一步重新识别当前场景")
         return True
     if operation_paused(bot):
@@ -1775,11 +1782,26 @@ def prepare_battle(bot: BattleBot, should_stop=None, configure_port=True):
         return False
 
     configure_port = configure_port or bool(getattr(bot, "_port_recheck_required", False))
+    backend = getattr(getattr(bot, "distance_reader", None), "backend", None)
+    if is_container_overlay(confirmation, backend):
+        # A container/reward panel can mimic a port for the coarse classifier,
+        # but it has no ship carousel: selection would scroll and click for
+        # ~50 s and then fail. Leave it without opening any box, then let the
+        # lifecycle reclassify the real port.
+        logger.info("检测到补给箱/奖励弹窗覆盖港口；不开启箱子，先返回港口后重新识别")
+        dismiss_container_overlay(
+            bot.hwnd,
+            confirmation,
+            backend=backend,
+            should_abort=port_action_paused,
+            escape_action=getattr(getattr(bot, "gamepad", None), "escape", None),
+        )
+        time.sleep(0.6)
+        return False
     logger.info("已连续确认港口，准备复核配置并进入战斗")
     ship_key = os.environ.get("WOWS_SHIP", "pommern")
     mode = os.environ.get("WOWS_MODE", "asymmetric")
     custom_name = os.environ.get("WOWS_CUSTOM_SHIP_NAME", "")
-    backend = getattr(getattr(bot, "distance_reader", None), "backend", None)
     if configure_port:
         if not timed_port_action("战斗模式复核与选择", ensure_requested_mode,
             bot.hwnd,
@@ -2716,7 +2738,7 @@ def run_battle(
         return "resume_state"
 
     if not autopilot_set and intervention is not None and (
-        intervention.command_generation_paused()
+        intervention.command_generation_paused(controller=bot.gamepad)
         or intervention.poll(bot.gamepad, time.monotonic())
     ):
         mark_pause = getattr(bot, "mark_manual_pause", None)
@@ -3513,7 +3535,18 @@ def configure_opening_autopilot(
                     break
                 if sample_index < 4:
                     time.sleep(0.12)
-            if route_attempt == attempts_used and open_confirmations < 2 and not help_open:
+            open_ok = open_confirmations >= 2 or help_open
+            if not open_ok and attempt_number >= 2 and open_confirmations >= 1:
+                # A HUD panel (quick-message help, tooltips) can cover enough
+                # of the map that only one frame carries grid evidence. Do not
+                # stall on the tactical page forever: after the first attempt,
+                # one positive frame is enough to try a centre click.
+                open_ok = True
+                logger.info(
+                    "M 图仅 %s/5 帧确认（画面有遮挡）；第 %s 次仍按已打开处理并点击",
+                    open_confirmations, attempt_number,
+                )
+            if route_attempt == attempts_used and not open_ok:
                 _save_navigation_debug(
                     bot,
                     f"tactical_open_unconfirmed_{attempt_number}",
@@ -3637,32 +3670,36 @@ def configure_opening_autopilot(
                             math.degrees(delta),
                             tuple(round(v, 3) for v in normalized_target),
                         )
-            if route_attempt:
+            if route_attempt or grid_missing:
                 # The game sometimes ignores a click without a route. Step the
                 # target back toward the ship and jitter it so the next click
-                # lands on a different water cell instead of repeating.
+                # lands on a different water cell instead of repeating. With
+                # no measurable grid, even the first click goes to the centre.
                 import random as _random
                 rng = _random.Random(route_attempt * 7919)
                 if grid_missing:
-                    # No grid at all: keep the directional estimate for the
-                    # first tries, then fall back to the map centre and search
-                    # an expanding ring so every attempt lands somewhere new
-                    # instead of stalling on an unmeasurable map.
-                    center_attempt = max(2, TACTICAL_MAP_MAX_ATTEMPTS // 2)
-                    base = (.5, .5) if route_attempt >= center_attempt else normalized_target
-                    radius = (0. if route_attempt == center_attempt
-                              else min(.20, .04 + .035 * (route_attempt - 1)))
-                    angle = rng.uniform(0., 2. * math.pi)
+                    # No measurable grid (heavy HUD occlusion, unusual zoom):
+                    # fall back to the map's centre line. The first attempt
+                    # clicks the exact centre, later attempts step further
+                    # behind it along the ship->centre ray with a small
+                    # jitter, so the game's router always receives a valid
+                    # water click instead of the setup stalling on the page.
+                    vx, vy = .5 - current[0], .5 - current[1]
+                    span = math.hypot(vx, vy)
+                    if span < .02:
+                        vx, vy, span = 0., 1., 1.
+                    behind = 1.0 + min(.6, .12 * route_attempt)
+                    jitter = 0. if route_attempt == 0 else min(.06, .015 * route_attempt)
                     normalized_target = (
-                        max(.16, min(.84, base[0] + radius * math.cos(angle))),
-                        max(.16, min(.84, base[1] + radius * math.sin(angle))),
+                        max(.12, min(.88, current[0] + vx * behind + rng.uniform(-jitter, jitter))),
+                        max(.12, min(.88, current[1] + vy * behind + rng.uniform(-jitter, jitter))),
                     )
                     logger.info(
-                        "第 %s 次兜底随机落点：基准 %s，半径 %.0f%%，目标 %s",
+                        "第 %s 次兜底：格线未测出，沿中央方向点击 %s（越过中心 %.0f%%，抖动 %.0f%%）",
                         route_attempt + 1,
-                        "地图中央" if base == (.5, .5) else "方向估计",
-                        radius * 100,
                         tuple(round(v, 3) for v in normalized_target),
+                        (behind - 1) * 100,
+                        jitter * 100,
                     )
                 else:
                     step = min(.45, .10 * route_attempt)
@@ -3787,40 +3824,71 @@ def configure_opening_autopilot(
             setattr(bot, "_opening_autopilot_pending_target", normalized_target)
             setattr(bot, "_native_intermediate", normalized_target if intermediate else None)
 
-            # Keep the map open: the game sometimes accepts only a later
-            # click. Check the lower-left autopilot indicator on fresh frames
-            # while the map stays open, then close it once on success.
-            time.sleep(1.0)
-            confirmation_frame = bot.vision.grab(bot.hwnd, allow_stale=True)
-            green_hint = getattr(bot.vision, "is_autopilot_enabled", None)
-            confirmed = autopilot_reader is None or backend is None
-            if not confirmed:
-                confirmed = bool(
-                    autopilot_reader(confirmation_frame, backend)
-                    or (callable(green_hint) and green_hint(confirmation_frame))
-                )
-            if not confirmed:
+            # Keep the map open while clicking. The lower-left hint can say
+            # “自动驾驶开启” without an actual route, so treat it only as a
+            # tentative signal: close the map, re-read the real HUD, and use
+            # the right-side 快速消息/help panel to know whether the close took
+            # effect. A click that leaves the map open must not count as
+            # success.
+            time.sleep(0.9)
+            tentative_frame = bot.vision.grab(bot.hwnd, allow_stale=True)
+            tentative = autopilot_reader is None or backend is None
+            if not tentative:
+                # The text only appears after a route is accepted; the green
+                # colour mask also matched the ship silhouette/HP strip and
+                # produced the false "已启用" verdict.
+                tentative = bool(autopilot_reader(tentative_frame, backend))
+            if not tentative:
                 prefer_message_click = True
                 setattr(bot, "_tactical_map_prefer_message_click", True)
                 _save_navigation_debug(
                     bot, f"autopilot_unconfirmed_{attempt_number}",
-                    confirmation_frame,
+                    tentative_frame,
                 )
                 logger.info(
-                    "第 %s 次点击后尚未观察到左下角“自动驾驶启用”；"
+                    "第 %s 次点击后尚未观察到左下角“自动驾驶开启”；"
                     "M 图保持打开继续尝试", attempt_number,
                 )
                 continue
 
-            toggle_map()
-            acknowledge_automation_input(bot)
-            time.sleep(0.65)
-            verification = bot.vision.grab(bot.hwnd, allow_stale=True)
-            if tactical_map_is_open(bot, verification):
+            map_closed = False
+            for _close_try in range(2):
+                toggle_map()
+                acknowledge_automation_input(bot)
+                time.sleep(0.65)
+                verification = bot.vision.grab(bot.hwnd, allow_stale=True)
+                if not tactical_map_is_open(bot, verification):
+                    map_closed = True
+                    break
+                logger.info("M 图关闭后仍识别到战术地图（第 %s 次）；再按一次 M",
+                            _close_try + 1)
+            if not map_closed:
                 setattr(bot, "_tactical_map_left_open", True)
-                logger.warning("自动驾驶已启用，但 M 图关闭未生效；交由收尾流程处理")
-            else:
-                setattr(bot, "_tactical_map_left_open", False)
+                logger.warning(
+                    "第 %s 次点击后 M 图两次关闭均未生效；不判定成功，保持地图继续换点",
+                    attempt_number,
+                )
+                continue
+            setattr(bot, "_tactical_map_left_open", False)
+            confirmed = autopilot_reader is None or backend is None
+            if not confirmed:
+                confirmed = bool(autopilot_reader(verification, backend))
+            if not confirmed:
+                logger.warning("关图后左下角未显示“自动驾驶开启”，判定本次点击未建立航线；重新打开 M 图")
+                reopened = False
+                for _open_try in range(2):
+                    toggle_map()
+                    acknowledge_automation_input(bot)
+                    time.sleep(0.65)
+                    probe = bot.vision.grab(bot.hwnd, allow_stale=True)
+                    if tactical_map_is_open(bot, probe):
+                        reopened = True
+                        break
+                if not reopened:
+                    logger.warning("自动驾驶未确认且 M 图无法重新打开；结束开局航点设置")
+                    setattr(bot, "_tactical_map_left_open", False)
+                    return False
+                continue
             if (
                 classify_battle_continuity_screen(bot, verification)
                 != ScreenState.BATTLE
@@ -3860,9 +3928,7 @@ def configure_opening_autopilot(
             return defer_setup()
         final_frame = bot.vision.grab(bot.hwnd, allow_stale=True)
         if autopilot_reader is not None and backend is not None:
-            green_hint = getattr(bot.vision, "is_autopilot_enabled", None)
-            if (autopilot_reader(final_frame, backend)
-                    or (callable(green_hint) and green_hint(final_frame))):
+            if autopilot_reader(final_frame, backend):
                 if tried_targets:
                     try:
                         enable("出生点镜像航点（关闭地图后确认）",
@@ -3888,7 +3954,8 @@ def configure_opening_autopilot(
                 getattr(bot, "_tactical_map_left_open", False)
                 and (
                     intervention is None
-                    or not intervention.command_generation_paused()
+                    or not intervention.command_generation_paused(
+                        controller=getattr(bot, "gamepad", None))
                 )
             ):
                 toggle_map()
@@ -5638,7 +5705,8 @@ def run():
                 preparation_paused = bool(
                     intervention is not None
                     and (
-                        intervention.command_generation_paused()
+                        intervention.command_generation_paused(
+                            controller=getattr(bot, "gamepad", None))
                         or intervention.poll(bot.gamepad, time.monotonic())
                     )
                 )

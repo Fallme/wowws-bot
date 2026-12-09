@@ -286,7 +286,10 @@ def ai_check_connectivity() -> dict:
                 "via": "chat", "note": f"/models 为空，已用对话接口验证：{reply[:40]}"}
     return {"ok": True, "api_url": config["api_url"],
             "latency_ms": round((time.time() - started) * 1000),
-            "models": names[:8], "configured_models": config["models"],
+            # Report the model actually in use; the full gateway catalogue is
+            # only useful while no model has been chosen yet.
+            "models": list(config["models"]) if config["models"] else names[:8],
+            "configured_models": config["models"],
             "via": "models"}
 
 
@@ -413,7 +416,7 @@ def ai_vision_test() -> dict:
                     {"type": "image_url", "image_url": {
                         "url": f"data:image/jpeg;base64,{encoded}"}},
                 ]},
-            ], max_tokens=1400, timeout=120.0)
+            ], max_tokens=4000, timeout=240.0)
             vision["latency_ms"] = round((time.time() - started) * 1000)
             vision["raw"] = reply[:600]
             vision["parsed"] = _parse_ai_json(reply)
@@ -445,7 +448,7 @@ def ai_vision_test() -> dict:
                 f"只输出一个动作 JSON：{{\"tool\":\"...\",\"args\":{{}},\"why\":\"...\"}}；"
                 f"tool 必须严格是以下之一，不许自创名字：{', '.join(tools)}。"
                 f"参数必须使用这里的字段名：{tool_hints}。")},
-        ], max_tokens=2600, timeout=120.0)
+        ], max_tokens=6000, timeout=240.0)
         decision["latency_ms"] = round((time.time() - started) * 1000)
         decision["raw"] = reply[:600]
         parsed = _parse_ai_json(reply)

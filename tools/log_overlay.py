@@ -18,6 +18,27 @@ PAUSE_FILE = ROOT / "data" / "pause.request"
 RESUME_FILE = ROOT / "data" / "resume.request"
 
 
+def _collapse_pause_countdown(lines):
+    """Keep one line per pause episode and update its seconds in place."""
+    def kind(line):
+        if "强制暂停中：已暂停" in line:
+            return "forced"
+        if "暂停中：已暂停" in line:
+            return "temporary"
+        return ""
+
+    collapsed = []
+    index = -1
+    for line in lines:
+        current = kind(line)
+        if current and index >= 0 and kind(collapsed[index]) == current:
+            collapsed[index] = line
+            continue
+        collapsed.append(line)
+        index = len(collapsed) - 1 if current else -1
+    return collapsed
+
+
 def main():
     root = tk.Tk()
     root.overrideredirect(True)
@@ -178,7 +199,8 @@ def main():
                     stream.seek(0, os.SEEK_END)
                     size = stream.tell()
                     stream.seek(max(0, size - 64 * 1024))
-                    body = "\n".join(stream.read().decode("utf-8", "replace").splitlines()[-TAIL_LINES:])
+                    lines = stream.read().decode("utf-8", "replace").splitlines()[-TAIL_LINES:]
+                    body = "\n".join(_collapse_pause_countdown(lines))
                 if text.get("1.0", "end-1c") != body:
                     text.configure(state="normal")
                     text.delete("1.0", "end")

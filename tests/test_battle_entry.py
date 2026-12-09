@@ -403,3 +403,94 @@ def test_carousel_warning_belongs_to_named_card_at_multiple_ui_scales():
         assert port_navigator.find_ship_card_without_commander(frame, "custom", "那不勒斯", backend)
         backend.tokens[-1] = token("无指挥官", 265, 70, 70, confidence=0.40)
         assert port_navigator.find_ship_card_without_commander(frame, "napoli", None, backend) is None
+
+
+def test_commander_menu_ocr_upscales_small_window_text():
+    from core.ocr import OcrToken
+
+    class TinyWindowBackend:
+        """Only readable after the 2x pass, like an 8-10 px menu font."""
+
+        def recognize(self, image):
+            if image.shape[0] < 300:
+                return []
+            return [OcrToken("召回指挥官", 0.91,
+                             ((40, 40), (240, 40), (240, 80), (40, 80)))]
+
+    frame = np.zeros((600, 800, 3), dtype=np.uint8)
+    point = port_navigator._find_recall_commander_action(frame, TinyWindowBackend())
+    # The backend reports boxes in the 2x image; the returned click point must
+    # be mapped back to original client pixels.
+    assert point == (70, int(600 * 0.58) + 30)
+
+
+def test_no_commander_panel_reaches_the_lower_detail_row():
+    """A 1280x720 window renders the warning around 32-35% height."""
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    seen = {}
+
+    class RecordingBackend:
+        def recognize(self, image):
+            seen.setdefault("shape", image.shape)
+            return []
+
+    assert port_navigator.is_selected_ship_without_commander(
+        frame, RecordingBackend()) is False
+    height, width = seen["shape"][:2]
+    assert height >= int(720 * 0.45)
+    assert width <= int(1280 * 0.30)
+
+
+def _ocr(text, box, confidence=0.9):
+    from core.ocr import OcrToken
+    x1, y1, x2, y2 = box
+    return OcrToken(text, confidence, ((x1, y1), (x2, y1), (x2, y2), (x1, y2)))
+
+
+def test_container_overlay_is_detected_and_exits_top_left():
+    class ContainerBackend:
+        def recognize(self, image):
+            return [
+                _ocr("补给箱", (40, 60, 120, 90)),
+                _ocr("打开所有补给箱", (900, 130, 1100, 160)),
+                _ocr("返回港口", (30, 10, 120, 40)),
+            ]
+
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    assert port_navigator.is_container_overlay(frame, ContainerBackend())
+    assert port_navigator.container_overlay_exit_point(frame, ContainerBackend()) == (75, 25)
+
+
+def test_plain_port_is_not_mistaken_for_container_overlay():
+    class PortBackend:
+        def recognize(self, image):
+            return [_ocr("加入战斗", (600, 30, 700, 60)), _ocr("联合作战", (200, 120, 320, 150))]
+
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    assert not port_navigator.is_container_overlay(frame, PortBackend())
+
+
+def test_click_point_scales_stale_frame_and_rejects_outside(monkeypatch):
+    monkeypatch.setattr(port_navigator, "get_client_rect", lambda hwnd: {
+        "left": 100, "top": 200, "width": 1280, "height": 720})
+    port_navigator._last_capture_size[7] = (2560, 1494)
+    try:
+        assert port_navigator._client_point(7, (1280, 747)) == (740, 560)
+        assert port_navigator._client_point(7, (2600, 1500)) is None
+    finally:
+        port_navigator._last_capture_size.pop(7, None)
+
+
+def test_low_confidence_retry_returns_original_pixel_boxes():
+    class UpscaleOnlyBackend:
+        def recognize(self, image):
+            if image.shape[0] < 600:
+                return []
+            return [_ocr("鲁普雷希特亲王", (200, 200, 600, 280), 0.8)]
+
+    frame = np.zeros((400, 800, 3), dtype=np.uint8)
+    matches = port_navigator._ocr_name_matches(
+        frame, "鲁普雷希特亲王", UpscaleOnlyBackend(), 0.90)
+    assert matches
+    box, _confidence, _text = matches[0]
+    assert box == (100.0, 100.0, 300.0, 140.0), box

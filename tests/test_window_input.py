@@ -132,3 +132,35 @@ def test_non_minimized_window_is_not_touched(monkeypatch):
 
     assert window.maximize_game_window(11) is True
     assert calls == []
+
+
+def test_windowed_click_keeps_cursor_inside_when_original_was_outside(monkeypatch):
+    user32 = PhysicalCursorUser32()
+    monkeypatch.setattr(window.ctypes.windll, "user32", user32)
+    monkeypatch.setattr(window.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(window, "ensure_game_window_foreground", lambda hwnd: True)
+    monkeypatch.setattr(window, "_foreground_matches", lambda hwnd: True)
+    monkeypatch.setattr(window, "get_client_rect", lambda hwnd: {
+        "left": 100, "top": 200, "width": 800, "height": 600,
+        "right": 900, "bottom": 800})
+
+    # Original cursor (10,10) is on another application.
+    user32.physical_cursor[:] = [10, 10]
+    assert window.physical_click(500, 500, hwnd=7)
+    assert user32.physical_positions[-1] == (500, 500)
+    assert (10, 10) not in user32.physical_positions[1:]
+
+
+def test_windowed_click_restores_cursor_that_was_inside_the_client(monkeypatch):
+    user32 = PhysicalCursorUser32()
+    user32.physical_cursor[:] = [300, 300]
+    monkeypatch.setattr(window.ctypes.windll, "user32", user32)
+    monkeypatch.setattr(window.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(window, "ensure_game_window_foreground", lambda hwnd: True)
+    monkeypatch.setattr(window, "_foreground_matches", lambda hwnd: True)
+    monkeypatch.setattr(window, "get_client_rect", lambda hwnd: {
+        "left": 100, "top": 200, "width": 800, "height": 600,
+        "right": 900, "bottom": 800})
+
+    assert window.physical_click(500, 500, hwnd=7)
+    assert user32.physical_positions[-1] == (300, 300)

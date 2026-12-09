@@ -114,16 +114,40 @@ def _keyboard_keys() -> tuple[int, ...]:
 _KEY_DOWN_SINCE: dict[int, float] = {}
 
 
-def _any_key_down(hold_seconds: float = 0.35) -> bool:
+def _automation_held_keys(controller) -> frozenset:
+    """Virtual keys the bot itself is holding (A/D steering) right now."""
+    keys = getattr(controller, "held_virtual_keys", None)
+    try:
+        values = keys() if callable(keys) else (keys or ())
+        return frozenset(int(value) for value in values)
+    except (TypeError, ValueError):
+        return frozenset()
+
+
+def _keys_down() -> frozenset:
+    """Virtual keys currently held (high bit), for automation comparison."""
+    user32 = ctypes.windll.user32
+    return frozenset(
+        virtual_key for virtual_key in _KEYBOARD_VKS
+        if int(user32.GetAsyncKeyState(virtual_key)) & 0x8000
+    )
+
+
+def _any_key_down(hold_seconds: float = 0.35, exclude=frozenset()) -> bool:
     """True while a watched key has been held longer than a key tap.
 
     The delay keeps our own injected W/A/D taps (released within a frame or
-    two) from looking like the player holding a key.
+    two) from looking like the player holding a key. ``exclude`` drops the
+    keys the controller deliberately holds (steering A/D), which otherwise
+    looked like a user holding a key for the entire steering order.
     """
     user32 = ctypes.windll.user32
     now = time.monotonic()
     held = False
     for virtual_key in _KEYBOARD_VKS:
+        if virtual_key in exclude:
+            _KEY_DOWN_SINCE.pop(virtual_key, None)
+            continue
         if int(user32.GetAsyncKeyState(virtual_key)) & 0x8000:
             since = _KEY_DOWN_SINCE.setdefault(virtual_key, now)
             if now - since >= hold_seconds:
@@ -174,6 +198,22 @@ def _keyboard_activity() -> bool:
 def _tick_distance(left: int, right: int) -> int:
     """Return the unsigned 32-bit distance between Windows tick counters."""
     return min((left - right) & 0xFFFFFFFF, (right - left) & 0xFFFFFFFF)
+
+
+def _is_browser_window(hwnd) -> bool:
+    """Whether a foreground window belongs to the console's browser.
+
+    Only the browser that hosts the control panel gets the post-Continue
+    grace; typing in any other application is still a real takeover.
+    """
+    try:
+        import win32gui
+        name = str(win32gui.GetClassName(int(hwnd or 0)) or "")
+    except Exception:
+        return False
+    return any(key in name for key in (
+        "Chrome_WidgetWin", "MozillaWindowClass", "ApplicationFrameWindow",
+        "WebView2", "CEF", "Edge", "Firefox", "Opera"))
 
 
 class UserInterventionMonitor:
@@ -259,13 +299,15 @@ class UserInterventionMonitor:
         Clicking 继续 in the control panel leaves the browser in front.  The
         bot raises the game, and any glance back at the panel used to look
         like a fresh switch away and re-paused immediately.  Ignore that one
-        window for a short window after an explicit web resume.
+        browser window for a short window after an explicit web resume; other
+        applications still count as a takeover.
         """
         current = time.monotonic() if now is None else float(now)
         return bool(
             self._resume_foreground
             and int(hwnd or 0) == self._resume_foreground
             and current <= self._resume_foreground_until
+            and _is_browser_window(hwnd)
         )
 
     def _consume_web_resume(self, now: float) -> bool:
@@ -288,12 +330,21 @@ class UserInterventionMonitor:
         self.resume_scene_pending = True
         self._latched_while_away = False
         self.last_trigger = "web_resume"
-        # The Continue button is normally clicked from the browser.  Seed the
-        # foreground baseline there so that this intentional Web action does
-        # not immediately look like a fresh switch away from the game.
-        self._last_foreground = self._foreground_reader()
-        self._resume_foreground = self._last_foreground
-        self._resume_foreground_until = now + 30.0
+        # The Continue button is normally clicked from the browser, and the
+        # console/runner raises the game before this file is consumed. The
+        # window that asked for Continue is therefore the *previous* foreground
+        # (the browser), not the game now in front; remembering the game here
+        # made the very next look at the console pause again.
+        current = self._foreground_reader()
+        previous = self._last_foreground
+        resume_surface = current
+        if (current and previous
+                and self._is_game_foreground(current)
+                and not self._is_game_foreground(previous)):
+            resume_surface = previous
+        self._last_foreground = current
+        self._resume_foreground = resume_surface
+        self._resume_foreground_until = now + 60.0
         return True
 
     def _note_user_intervention(self, now: float, *, trigger: str) -> None:
@@ -485,9 +536,18 @@ class UserInterventionMonitor:
         # counts as continued work elsewhere. The explicit switch still pauses.
         if not self._keyboard_activity_reader():
             return self.latched or now < self.pause_until
+        held_by_automation = _automation_held_keys(controller)
+        if (held_by_automation
+                and _keys_down() <= held_by_automation
+                and self._recent_automation_key(controller, current_tick, window_ms=10000)):
+            # The only keys down are the steering keys this bot pressed
+            # itself; a mouse click may have refreshed LASTINPUTINFO after
+            # them, but this is still not player input. If the user adds any
+            # other key, this is false and normal handling continues.
+            return self.latched or now < self.pause_until
         if (
             self._is_game_foreground(current_foreground)
-            and not _any_key_down(0.12)
+            and not _any_key_down(0.12, held_by_automation)
             and self._recent_automation_key(controller, current_tick)
         ):
             # The transition bit belongs to our own earlier tap; a mouse click
@@ -504,6 +564,13 @@ class UserInterventionMonitor:
             and time.monotonic() <= self._automation_keyboard_quiet_until
         )
         if not is_automation and not is_late_automation:
+            if (current_foreground
+                    and not self._is_game_foreground(current_foreground)
+                    and self._is_resume_surface(current_foreground, now)):
+                # Typing in the console window that just asked to Continue is
+                # not a takeover; otherwise the first click back into the panel
+                # re-paused the run and looked like Continue never worked.
+                return self.latched or now < self.pause_until
             if now - getattr(self, "_last_key_log", 0.0) >= 1.0:
                 self._last_key_log = now
                 pressed = " ".join(_key_name(key) for key in _LAST_KEYS) or "按键"
@@ -525,7 +592,8 @@ class UserInterventionMonitor:
         current = time.monotonic() if now is None else float(now)
         return max(0.0, current - self.intervention_started_at)
 
-    def command_generation_paused(self, now: float | None = None) -> bool:
+    def command_generation_paused(self, now: float | None = None,
+                                  controller=None) -> bool:
         """Inspect pause state without consuming resume files or input events."""
         if self.resume_scene_pending:
             return True
@@ -533,7 +601,7 @@ class UserInterventionMonitor:
             return False
         if self.pause_path is not None and self.pause_path.exists():
             return True
-        if _any_key_down():
+        if _any_key_down(exclude=_automation_held_keys(controller)):
             # A held key means the player is still acting; keep the quiet
             # clock fresh so releasing the last key still gets a full pause.
             current = time.monotonic() if now is None else float(now)

@@ -18,7 +18,8 @@ function fileSize(bytes){const value=Number(bytes||0);if(value<1024)return `${va
 function toast(message,error=false){const el=$("#toast");el.textContent=message;el.className=`toast show${error?" error":""}`;clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.className="toast",2600);}
 function logIsAtBottom(element,tolerance=8){return element.scrollHeight-element.scrollTop-element.clientHeight<=tolerance;}
 function initializeLogFollowing(){const output=$("#logOutput");output.addEventListener("scroll",()=>{if(logViewState.programmatic)return;logViewState.follow=logIsAtBottom(output);},{passive:true});logViewState.follow=logIsAtBottom(output);}
-function renderLiveLog(lines){const output=$("#logOutput"),text=(Array.isArray(lines)?lines:[]).join("\n")||"[SYSTEM] 暂无运行日志";if(text===logViewState.lastText)return;const previousTop=output.scrollTop,follow=logViewState.follow;logViewState.lastText=text;output.textContent=text;requestAnimationFrame(()=>{logViewState.programmatic=true;output.scrollTop=follow?output.scrollHeight:previousTop;requestAnimationFrame(()=>{logViewState.programmatic=false;logViewState.follow=follow||logIsAtBottom(output);});});}
+function collapsePauseCountdown(lines){const kind=(line)=>line.includes("强制暂停中：已暂停")?"forced":line.includes("暂停中：已暂停")?"temporary":"";const output=[];let index=-1;for(const line of lines){const k=kind(line);if(k&&index>=0&&kind(output[index])===k){output[index]=line;continue;}output.push(line);index=k?output.length-1:-1;}return output;}
+function renderLiveLog(lines){const output=$("#logOutput"),text=collapsePauseCountdown(Array.isArray(lines)?lines:[]).join("\n")||"[SYSTEM] 暂无运行日志";if(text===logViewState.lastText)return;const previousTop=output.scrollTop,follow=logViewState.follow;logViewState.lastText=text;output.textContent=text;requestAnimationFrame(()=>{logViewState.programmatic=true;output.scrollTop=follow?output.scrollHeight:previousTop;requestAnimationFrame(()=>{logViewState.programmatic=false;logViewState.follow=follow||logIsAtBottom(output);});});}
 function readSaved(key,fallback=""){if(key===customStorage.launcher&&state.config?.last_launcher_client)return state.config.last_launcher_client;try{return localStorage.getItem(key)||fallback;}catch{return fallback;}}
 function escapeHtml(value){return String(value??"").replace(/[&<>"']/g,character=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[character]);}
 function saveCustomShip(){const name=$("#customShipName").value,range=$("#customSecondaryRange").value;try{localStorage.setItem(customStorage.name,name);localStorage.setItem(customStorage.range,range);}catch{}clearTimeout(saveCustomShip.timer);saveCustomShip.timer=setTimeout(()=>api("/api/custom-ship",{method:"POST",body:JSON.stringify({custom_ship_name:name,custom_secondary_range:Number(range)})}).catch(()=>{}),300);}
@@ -234,8 +235,10 @@ init().catch(error=>toast(error.message,true));
       if(apiKey.value.trim())body.api_key=apiKey.value.trim();
       await api("/api/ai/config",{method:"POST",body:JSON.stringify(body)});
       const data=await api("/api/ai/check",{method:"POST",body:"{}"});
+      const activeModels=(data.configured_models&&data.configured_models.length)
+        ?data.configured_models:((data.models||[]).slice(0,1));
       out.textContent=data.ok
-        ?`连通正常 · ${data.latency_ms} ms · ${data.via==="chat"?"对话接口验证":"模型 "+(data.models||[]).join(", ")}${data.note?" · "+data.note:""}`
+        ?`连通正常 · ${data.latency_ms} ms · ${data.via==="chat"?"对话接口验证":"模型 "+activeModels.join(", ")}${data.note?" · "+data.note:""}`
         :`连接失败：${data.error||"未知错误"}`;
       if(data.ok&&!(models.value||"").trim()&&(data.models||[]).length)models.value=data.models[0];
       await refresh();
@@ -271,18 +274,19 @@ init().catch(error=>toast(error.message,true));
   document.getElementById("aiVisionTest").onclick=async()=>{
     const out=document.getElementById("aiVisionResult"),btn=document.getElementById("aiVisionTest");
     out.hidden=false;btn.disabled=true;
-    out.textContent="测试中（视觉 + 决策，约 10–60 秒）…";
+    out.textContent="测试中（视觉 + 决策，最长约 4 分钟）…";
     try{
       const data=await api("/api/ai/vision-test",{method:"POST",body:"{}"});
       const v=data.vision||{},d=data.decision||{};
-      out.textContent=[
-        `模型：${data.model||"—"}`,
-        `视觉：${v.ok?"通过":"失败"} · ${v.latency_ms??"—"} ms · 来源 ${v.image_source||"—"}`,
-        v.parsed?`识别：${JSON.stringify(v.parsed)}`:`原始/错误：${(v.raw||"").slice(0,200)}`,
-        `决策：${d.ok?"通过":"失败"} · ${d.latency_ms??"—"} ms`,
-        d.parsed?`动作：${JSON.stringify(d.parsed)}`:`原始/错误：${(d.raw||"").slice(0,200)}`,
-      ].join(String.fromCharCode(10));
-    }catch(error){out.textContent="测试失败："+(error.message||"未知错误");}
+      if(data.ok){
+        out.textContent=`✓ 视觉测试通过 · ${data.model||""} · ${(v.latency_ms??0)+(d.latency_ms??0)} ms`;
+      }else{
+        const failed=[];
+        if(!v.ok)failed.push("画面识别失败");
+        if(!d.ok)failed.push("动作决策失败");
+        out.textContent=`✗ 视觉测试未通过（${failed.join("、")||"未知原因"}）`;
+      }
+    }catch(error){out.textContent="✗ 测试失败："+(error.message||"未知错误");}
     finally{btn.disabled=false;}
   };
   chip.onclick=()=>openPanel(pop.hidden);

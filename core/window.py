@@ -522,6 +522,28 @@ def get_client_rect(hwnd):
     }
 
 
+def _restore_cursor(user32, original, hwnd):
+    """Put the cursor back unless that position is outside the game window.
+
+    In windowed mode the user's cursor often rests on another application.
+    Restoring it there moves the pointer out of the game after every click and
+    makes the game see a hover/capture change; leaving it on the click keeps
+    the pointer inside the client area.
+    """
+    if hwnd:
+        try:
+            rect = get_client_rect(hwnd)
+            inside = (
+                rect["left"] <= original.x < rect["right"]
+                and rect["top"] <= original.y < rect["bottom"]
+            )
+        except Exception:
+            inside = True
+        if not inside:
+            return
+    _set_physical_cursor_pos(user32, original.x, original.y)
+
+
 def physical_click(
     screen_x, screen_y, extra_delay=0.0, *, hwnd=None, button="left", should_abort=None
 ):
@@ -598,6 +620,12 @@ def physical_click(
         if _interaction_paused() or (should_abort is not None and should_abort()):
             logger.info("[USER] 鼠标移动后检测到暂停，取消本次点击")
             return False
+        if hwnd and not _foreground_matches(hwnd):
+            # The game lost the foreground between positioning and the click
+            # (another app raised itself, or the window moved). Clicking now
+            # would hit whatever is over those coordinates and switch away.
+            logger.warning("点击前游戏已失去前台，取消本次点击")
+            return False
         user32.mouse_event(down_flag, 0, 0, 0, 0)
         time.sleep(0.05)
         user32.mouse_event(up_flag, 0, 0, 0, 0)
@@ -606,7 +634,7 @@ def physical_click(
         logger.info("[操作] 物理点击 %s (%s,%s) hwnd=%s", button, screen_x, screen_y, hwnd)
         return True
     finally:
-        _set_physical_cursor_pos(user32, original.x, original.y)
+        _restore_cursor(user32, original, hwnd)
         if clicked:
             # Cursor restoration is the final synthetic mouse event.  Drain
             # keyboard transitions only after it, so the restored-position
@@ -719,7 +747,7 @@ def physical_scroll(screen_x, screen_y, notches, *, hwnd=None):
         scrolled = True
         return True
     finally:
-        _set_physical_cursor_pos(user32, original.x, original.y)
+        _restore_cursor(user32, original, hwnd)
         if scrolled:
             _acknowledge_automation_input()
 

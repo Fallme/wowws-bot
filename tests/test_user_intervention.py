@@ -1,3 +1,4 @@
+import time
 from types import SimpleNamespace
 
 from core.intervention import UserInterventionMonitor, _keyboard_activity
@@ -384,7 +385,9 @@ def test_initial_non_game_foreground_does_not_block_startup_focus():
     assert not monitor.poll(controller, now=10)
 
 
-def test_panel_used_for_continue_does_not_repause_immediately(tmp_path):
+def test_panel_used_for_continue_does_not_repause_immediately(tmp_path, monkeypatch):
+    monkeypatch.setattr("core.intervention._is_browser_window",
+                        lambda hwnd: int(hwnd or 0) == 42)
     foreground = [7]
     resume_path = tmp_path / "resume.request"
     monitor = UserInterventionMonitor(
@@ -453,7 +456,8 @@ def test_mouse_click_after_own_key_tap_does_not_pause(monkeypatch):
     )
     controller = SimpleNamespace(last_injected_tick_ms=1000)
     monitor.reset()
-    monkeypatch.setattr("core.intervention._any_key_down", lambda _hold=0.35: False)
+    monkeypatch.setattr("core.intervention._any_key_down",
+                        lambda _hold=0.35, exclude=frozenset(): False)
     current[0] = 3000  # a mouse click advanced LASTINPUTINFO after our tap
     assert not monitor.poll(controller, now=10)
 
@@ -469,6 +473,48 @@ def test_held_user_key_after_our_tap_still_pauses(monkeypatch):
     )
     controller = SimpleNamespace(last_injected_tick_ms=1000)
     monitor.reset()
-    monkeypatch.setattr("core.intervention._any_key_down", lambda _hold=0.35: True)
+    monkeypatch.setattr("core.intervention._any_key_down",
+                        lambda _hold=0.35, exclude=frozenset(): True)
     current[0] = 3000
     assert monitor.poll(controller, now=10)
+
+
+def test_automation_held_steering_key_is_not_user_input(monkeypatch):
+    class HeldA:
+        @staticmethod
+        def GetAsyncKeyState(virtual_key):
+            return 0x8000 if virtual_key == 0x41 else 0
+
+    monkeypatch.setattr("core.intervention.ctypes.windll.user32", HeldA())
+    monitor = UserInterventionMonitor(
+        7, pause_seconds=5, input_tick_reader=lambda: 100,
+        foreground_reader=lambda: 7, keyboard_activity_reader=lambda: True)
+    monitor.reset()
+    from core import intervention as intervention_module
+    controller = SimpleNamespace(held_virtual_keys=frozenset({0x41}))
+    intervention_module._KEY_DOWN_SINCE[0x41] = time.monotonic() - 1
+    assert not monitor.command_generation_paused(controller=controller)
+    # Without the automation attribution the same held key is user input.
+    intervention_module._KEY_DOWN_SINCE.clear()
+    intervention_module._KEY_DOWN_SINCE[0x41] = time.monotonic() - 1
+    assert monitor.command_generation_paused()
+    intervention_module._KEY_DOWN_SINCE.clear()
+
+
+def test_user_key_while_steering_still_pauses(monkeypatch):
+    class HeldAAndW:
+        @staticmethod
+        def GetAsyncKeyState(virtual_key):
+            return 0x8000 if virtual_key in (0x41, 0x57) else 0
+
+    monkeypatch.setattr("core.intervention.ctypes.windll.user32", HeldAAndW())
+    monitor = UserInterventionMonitor(
+        7, pause_seconds=5, input_tick_reader=lambda: 100,
+        foreground_reader=lambda: 7, keyboard_activity_reader=lambda: True)
+    monitor.reset()
+    from core import intervention as intervention_module
+    controller = SimpleNamespace(held_virtual_keys=frozenset({0x41}))
+    intervention_module._KEY_DOWN_SINCE[0x41] = time.monotonic() - 1
+    intervention_module._KEY_DOWN_SINCE[0x57] = time.monotonic() - 1
+    assert monitor.command_generation_paused(controller=controller)
+    intervention_module._KEY_DOWN_SINCE.clear()

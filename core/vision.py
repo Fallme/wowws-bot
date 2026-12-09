@@ -246,7 +246,14 @@ class Vision:
                     & (hsv[:, :, 1] > 55)
                     & (hsv[:, :, 2] > 80)
                 )
-                if int(np.count_nonzero(green)) >= 12 and float(np.mean(green)) >= 0.03:
+                # Saved frames show the enabled label is 37-47% green inside
+                # its glyph box, while the neutral ``自动驾驶`` hint stays at
+                # or below 6% (only the “开启” suffix turns green). A 3%
+                # threshold therefore reported the neutral hint as enabled;
+                # 20% cleanly separates the two recorded states even when OCR
+                # drops the suffix.
+                if (int(np.count_nonzero(green)) >= 24
+                        and float(np.mean(green)) >= 0.20):
                     return True
         if precise_failed:
             # The authoritative crop could not be read; do not turn that
@@ -1358,10 +1365,21 @@ class Vision:
         ).astype(np.uint8) * 255
         # Red/green team marks, capture circles and smoke overlays are not
         # coastlines.  Remove them before connected-component extraction.
-        ui_overlay = (
-            (((hue >= 35) & (hue <= 95)) & (saturation > 70))
-            | (((hue <= 10) | (hue >= 168)) & (saturation > 22))
+        # Translucent enemy capture disks blend to hue 11-16 at reduced
+        # brightness; the strict red band missed them and their pixels joined
+        # neighbouring islands into one blob that covered the water channel.
+        red_tint = (
+            (((hue <= 10) | (hue >= 168)) & (saturation > 22))
+            | ((hue <= 16) & (saturation > 60) & (value <= 160))
         )
+        # Green marks (team glyphs, capture rings) share the sea's hue on many
+        # palettes, where plain hue 35-95 & saturation would mark the whole
+        # ocean as an overlay. Repair then closed narrow water channels by
+        # growing both banks up to 7 px. Require a real hue shift from the sea.
+        green_marks = (
+            (hue >= 35) & (hue <= 95) & (saturation > 70) & (hue_delta > 14)
+        )
+        ui_overlay = green_marks | red_tint
         colored_terrain[ui_overlay] = 0
         neutral_terrain[ui_overlay] = 0
         player_pose = self.find_player_pose_on_minimap(minimap)
