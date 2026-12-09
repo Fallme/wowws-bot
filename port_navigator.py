@@ -819,9 +819,18 @@ def ensure_requested_mode(
             )
             if not clicked:
                 continue
-            time.sleep(1.0)
-            image = _capture(hwnd)
-            selector_open = in_battle_type_selector(image, backend=backend)
+            # The card page fades in; a single sample 1 s after the click
+            # missed it and the next attempt then bailed out as "not a port",
+            # leaving the selector open with no mode chosen.
+            selector_open = False
+            for confirmation in range(6):
+                time.sleep(0.4 if confirmation else 1.0)
+                if _operation_paused(should_abort):
+                    return False
+                image = _capture(hwnd)
+                if in_battle_type_selector(image, backend=backend):
+                    selector_open = True
+                    break
 
         if not selector_open:
             logger.warning("点击港口右侧模式入口后，未确认模式选择页")

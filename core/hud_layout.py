@@ -186,14 +186,38 @@ class HudLayout:
                 max(0, min(self.width, x2)), max(0, min(self.height, y2)))
 
     def map_rect(self, rect, group="center"):
-        """Map a reference 2560x1494 pixel rectangle into one HUD group."""
+        """Map a reference 2560x1494 pixel rectangle into the client area.
+
+        The game keeps HUD widgets at one physical size and anchors them to a
+        corner, edge or the bottom centre; only the 3D viewport stretches.
+        Scaling x and y independently (the old fallback) distorted every
+        widget on non-16:9 clients such as 2560x1080 ultrawide or a stretched
+        4:3 window, so the fallback now uses one uniform height-based scale
+        plus the group's anchor.
+        """
         if group in self.transforms:
             scale, tx, ty = self.transforms[group]
             x1, y1, x2, y2 = rect
             return self._clip((x1 * scale + tx, y1 * scale + ty,
                                x2 * scale + tx, y2 * scale + ty))
-        return self._clip((rect[0] * self.width / 2560, rect[1] * self.height / 1494,
-                           rect[2] * self.width / 2560, rect[3] * self.height / 1494))
+        if group == "viewport":
+            # The 3D scene fills the client and stretches with it.
+            return self._clip((rect[0] * self.width / 2560,
+                               rect[1] * self.height / 1494,
+                               rect[2] * self.width / 2560,
+                               rect[3] * self.height / 1494))
+        scale = min(self.width / 2560, self.height / 1494)
+        canvas_w, canvas_h = 2560 * scale, 1494 * scale
+        if group in {"right_top", "right_bottom"}:
+            left = self.width - canvas_w
+        elif group == "center":
+            left = (self.width - canvas_w) / 2
+        else:  # left HUD
+            left = 0.0
+        top = 0.0 if group == "right_top" else self.height - canvas_h
+        x1, y1, x2, y2 = rect
+        return self._clip((x1 * scale + left, y1 * scale + top,
+                           x2 * scale + left, y2 * scale + top))
 
     def rect(self, name):
         if name in self.overrides:

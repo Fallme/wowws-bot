@@ -1069,6 +1069,29 @@ def classify_battle_continuity_screen(bot, image) -> ScreenState:
     this phase, so only this phase-specific classifier may override PORT.
     """
     state = classify_runtime_screen(bot, image)
+    if state in {ScreenState.LOADING, ScreenState.UNKNOWN}:
+        # The "选择一种战斗模式" page looks like a dark loading screen to the
+        # coarse classifier. Treating it as loading parked the runner there
+        # forever (wait_for_battle never leaves the loading branch), so the
+        # mode card was never clicked. The purple asymmetric-card anchor is a
+        # cheap prefilter; its page title is the authoritative check.
+        try:
+            from port_navigator import in_battle_type_selector
+            backend_selector = getattr(
+                getattr(bot, "distance_reader", None), "backend", None)
+            if backend_selector is not None and in_battle_type_selector(image):
+                now_selector = time.monotonic()
+                if now_selector - getattr(bot, "_battle_selector_ocr_at", 0.0) >= 1.5:
+                    bot._battle_selector_ocr_at = now_selector
+                    bot._battle_selector_confirmed = in_battle_type_selector(
+                        image, backend=backend_selector)
+                if getattr(bot, "_battle_selector_confirmed", False):
+                    logger.info(
+                        "识别到“选择一种战斗模式”页面；交回港口流程选择模式"
+                    )
+                    return ScreenState.PORT
+        except Exception:
+            logger.debug("战斗类型选择页复核失败", exc_info=True)
     # The pre-battle roster/start page can satisfy the generic reward-card and
     # HUD heuristics at the same time. Its explicit start action is a hard
     # boundary: never let it become BATTLE merely because a minimap-shaped
@@ -3824,26 +3847,21 @@ def configure_opening_autopilot(
             setattr(bot, "_opening_autopilot_pending_target", normalized_target)
             setattr(bot, "_native_intermediate", normalized_target if intermediate else None)
 
-            # Keep the map open while clicking. The lower-left hint can say
-            # “自动驾驶开启” without an actual route, so treat it only as a
-            # tentative signal: close the map, re-read the real HUD, and use
-            # the right-side 快速消息/help panel to know whether the close took
-            # effect. A click that leaves the map open must not count as
-            # success.
+            # Keep the map open while the game may still accept a later
+            # click. The lower-left “自动驾驶开启” text is the only success
+            # evidence (the old green-pixel mask also matched the ship
+            # silhouette and reported success with no route).
             time.sleep(0.9)
-            tentative_frame = bot.vision.grab(bot.hwnd, allow_stale=True)
-            tentative = autopilot_reader is None or backend is None
-            if not tentative:
-                # The text only appears after a route is accepted; the green
-                # colour mask also matched the ship silhouette/HP strip and
-                # produced the false "已启用" verdict.
-                tentative = bool(autopilot_reader(tentative_frame, backend))
-            if not tentative:
+            confirmation_frame = bot.vision.grab(bot.hwnd, allow_stale=True)
+            confirmed = autopilot_reader is None or backend is None
+            if not confirmed:
+                confirmed = bool(autopilot_reader(confirmation_frame, backend))
+            if not confirmed:
                 prefer_message_click = True
                 setattr(bot, "_tactical_map_prefer_message_click", True)
                 _save_navigation_debug(
                     bot, f"autopilot_unconfirmed_{attempt_number}",
-                    tentative_frame,
+                    confirmation_frame,
                 )
                 logger.info(
                     "第 %s 次点击后尚未观察到左下角“自动驾驶开启”；"
@@ -3851,44 +3869,15 @@ def configure_opening_autopilot(
                 )
                 continue
 
-            map_closed = False
-            for _close_try in range(2):
-                toggle_map()
-                acknowledge_automation_input(bot)
-                time.sleep(0.65)
-                verification = bot.vision.grab(bot.hwnd, allow_stale=True)
-                if not tactical_map_is_open(bot, verification):
-                    map_closed = True
-                    break
-                logger.info("M 图关闭后仍识别到战术地图（第 %s 次）；再按一次 M",
-                            _close_try + 1)
-            if not map_closed:
+            toggle_map()
+            acknowledge_automation_input(bot)
+            time.sleep(0.65)
+            verification = bot.vision.grab(bot.hwnd, allow_stale=True)
+            if tactical_map_is_open(bot, verification):
                 setattr(bot, "_tactical_map_left_open", True)
-                logger.warning(
-                    "第 %s 次点击后 M 图两次关闭均未生效；不判定成功，保持地图继续换点",
-                    attempt_number,
-                )
-                continue
-            setattr(bot, "_tactical_map_left_open", False)
-            confirmed = autopilot_reader is None or backend is None
-            if not confirmed:
-                confirmed = bool(autopilot_reader(verification, backend))
-            if not confirmed:
-                logger.warning("关图后左下角未显示“自动驾驶开启”，判定本次点击未建立航线；重新打开 M 图")
-                reopened = False
-                for _open_try in range(2):
-                    toggle_map()
-                    acknowledge_automation_input(bot)
-                    time.sleep(0.65)
-                    probe = bot.vision.grab(bot.hwnd, allow_stale=True)
-                    if tactical_map_is_open(bot, probe):
-                        reopened = True
-                        break
-                if not reopened:
-                    logger.warning("自动驾驶未确认且 M 图无法重新打开；结束开局航点设置")
-                    setattr(bot, "_tactical_map_left_open", False)
-                    return False
-                continue
+                logger.warning("自动驾驶已启用，但 M 图关闭未生效；交由收尾流程处理")
+            else:
+                setattr(bot, "_tactical_map_left_open", False)
             if (
                 classify_battle_continuity_screen(bot, verification)
                 != ScreenState.BATTLE

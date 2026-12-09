@@ -160,3 +160,29 @@ def test_pause_and_resume_never_create_a_stop_request(tmp_path):
         assert resume.exists()
         assert not stop.exists()
         assert manager.process is process
+
+
+def test_status_keeps_temporary_pause_reported_by_runner(tmp_path):
+    """A keyboard/foreground pause has no pause.request file; the console must
+    still show 继续 instead of overwriting the runner's flag with False."""
+    import json
+    store = empty_control_store()
+    store.get_run.return_value = None
+    manager = RunnerManager(store)
+    process = Mock(pid=1234)
+    process.poll.return_value = None
+    state_path = tmp_path / "state.json"
+    state_path.write_text(json.dumps({
+        "run_id": "r1", "state": "paused", "paused_by_user": True,
+        "manual_intervention_active": True, "movement_mode": "manual_pause",
+    }), encoding="utf-8")
+    with (
+        patch("control_server.STATE_PATH", state_path),
+        patch("control_server.PAUSE_PATH", tmp_path / "pause.request"),
+        patch("control_server.STOP_PATH", tmp_path / "stop.request"),
+        patch("control_server.LOG_PATH", tmp_path / "runtime.log"),
+    ):
+        manager.process = process
+        manager.run_id = "r1"
+        status = manager.status()
+    assert status["paused_by_user"] is True

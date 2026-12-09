@@ -2132,10 +2132,19 @@ class RunnerManager:
             # Also repairs the most recent quick run created before the
             # database gained its explicit quick_battle column.
             self.store.update_run_quick_battle(state_run_id, True)
-        paused_by_user = bool(running and PAUSE_PATH.exists())
+        web_paused = bool(running and PAUSE_PATH.exists())
         state["terminating"] = bool(running and STOP_PATH.exists())
-        state["paused_by_user"] = paused_by_user
-        if paused_by_user:
+        # The runner reports temporary pauses (keyboard/foreground switch) in
+        # its own state file. Checking only the web pause file overwrote that
+        # flag with False, so the console kept showing 暂停 while the bot was
+        # already paused and Continue was never offered.
+        state["paused_by_user"] = bool(
+            web_paused or state.get("paused_by_user")
+            or state.get("manual_intervention_active")
+            or state.get("manual_intervention_latched")
+            or state.get("movement_mode") == "manual_pause"
+        )
+        if web_paused:
             state["manual_intervention_latched"] = True
             state["movement_mode"] = "manual_pause"
             state["movement_reason"] = "网页手动暂停；保持当前船速和舵位，不再下发新指令"

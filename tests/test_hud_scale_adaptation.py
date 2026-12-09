@@ -373,3 +373,22 @@ def test_real_status_panel_local_resize_keeps_the_complete_speed_glyph(factor, o
     assert x1 <= expected[0] and y1 <= expected[1]
     assert x2 >= expected[2] and y2 >= expected[3]
     assert layout.scale("speed") == pytest.approx(factor * 1.057, rel=.15)
+
+
+def test_non_16_9_fallback_anchors_hud_instead_of_stretching():
+    from core.hud_layout import HudLayout
+
+    # 2560x1080 ultrawide: the left HUD keeps its height-based pixel size and
+    # the minimap stays glued to the right-bottom corner.
+    ultrawide = HudLayout(2560, 1080)
+    left, top, right, bottom = ultrawide.rect("minimap")
+    assert right == 2560 and bottom == 1080
+    assert 460 <= right - left <= 520
+    x1, _y1, x2, _y2 = ultrawide.rect("speed")
+    assert x2 - x1 < 300  # not stretched across the wider client
+
+    # A 4:3 stretched window keeps the HUD anchored to the bottom, with empty
+    # canvas space above it rather than widgets pushed to the top edge.
+    stretched = HudLayout(1024, 768)
+    _x1, top, _x2, bottom = stretched.rect("health_text")
+    assert bottom > 640 and top > 500
