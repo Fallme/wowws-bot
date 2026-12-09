@@ -29,6 +29,9 @@ INSTALL_ID = re.compile(r"[0-9a-f]{32}")
 DAY = 24 * 60 * 60
 LOCAL_TZ = timezone(timedelta(hours=8))
 DASHBOARD_PATH = Path(__file__).with_name("telemetry_dashboard.html")
+REPORT_MAX_BYTES = 15 * 1024 * 1024
+REPORT_MAX_TOTAL = 2 * 1024 * 1024 * 1024
+REPORT_MAX_COUNT = 200
 
 
 def local_day(now: float) -> str:
@@ -233,7 +236,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path.rstrip("/")
         if path in {"/report", "/wows-telemetry/report"}:
-            limit = 25 * 1024 * 1024
+            limit = REPORT_MAX_BYTES
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -254,8 +257,18 @@ class Handler(BaseHTTPRequestHandler):
                 (directory / name).write_bytes(data)
                 reports = sorted(directory.glob("*.zip"),
                                  key=lambda item: item.stat().st_mtime, reverse=True)
-                for stale in reports[200:]:
+                for stale in reports[REPORT_MAX_COUNT:]:
                     stale.unlink(missing_ok=True)
+                reports = sorted(directory.glob("*.zip"),
+                                 key=lambda item: item.stat().st_mtime, reverse=True)
+                total = 0
+                for index, item in enumerate(reports):
+                    try:
+                        total += item.stat().st_size
+                    except OSError:
+                        continue
+                    if index >= REPORT_MAX_COUNT or total > REPORT_MAX_TOTAL:
+                        item.unlink(missing_ok=True)
             except OSError as error:
                 self._json(HTTPStatus.INTERNAL_SERVER_ERROR,
                            {"error": f"store_failed: {error}"})
