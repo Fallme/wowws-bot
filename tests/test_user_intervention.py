@@ -530,3 +530,14 @@ def test_quick_switch_seen_by_watcher_pauses_even_when_poll_saw_continuity():
     controller = SimpleNamespace(last_injected_tick_ms=9000)
     assert monitor.poll(controller, now=10)
     assert monitor.last_trigger == "window_switch"
+
+
+def test_recent_away_is_true_until_the_window_expires():
+    import time as time_module
+    monitor = UserInterventionMonitor(
+        7, pause_seconds=5, input_tick_reader=lambda: 100,
+        foreground_reader=lambda: 7, keyboard_activity_reader=lambda: False)
+    monitor.reset()
+    monitor._away_events.append(time_module.monotonic() - 1.0)
+    assert monitor.recent_away(8.0) is True
+    assert monitor.recent_away(0.5) is False

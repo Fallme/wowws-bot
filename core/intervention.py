@@ -308,6 +308,17 @@ class UserInterventionMonitor:
             target=watch, name="foreground-watch", daemon=True)
         self._foreground_watcher.start()
 
+    def recent_away(self, seconds: float = 15.0) -> bool:
+        """True when the game lost the foreground within the last N seconds.
+
+        Read-only: the low-level window guard uses this so a quick Alt-Tab
+        cannot be followed by the bot immediately yanking the game forward
+        again before the next OCR-bound poll notices.
+        """
+        now = time.monotonic()
+        with self._away_lock:
+            return any(0 <= now - stamp <= seconds for stamp in self._away_events)
+
     def _drain_away_events(self) -> float | None:
         with self._away_lock:
             if not self._away_events:
@@ -368,6 +379,8 @@ class UserInterventionMonitor:
         # sees the pause. Keep the request until the resume gate acknowledges it.
         self.resume_scene_pending = True
         self._latched_while_away = False
+        with self._away_lock:
+            self._away_events.clear()
         self.last_trigger = "web_resume"
         # The Continue button is normally clicked from the browser, and the
         # console/runner raises the game before this file is consumed. The
