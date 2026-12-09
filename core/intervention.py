@@ -308,7 +308,7 @@ class UserInterventionMonitor:
             target=watch, name="foreground-watch", daemon=True)
         self._foreground_watcher.start()
 
-    def recent_away(self, seconds: float = 15.0) -> bool:
+    def recent_away(self, seconds: float | None = None) -> bool:
         """True when the game lost the foreground within the last N seconds.
 
         Read-only: the low-level window guard uses this so a quick Alt-Tab
@@ -316,8 +316,9 @@ class UserInterventionMonitor:
         again before the next OCR-bound poll notices.
         """
         now = time.monotonic()
+        window = (self.pause_seconds + 0.5) if seconds is None else float(seconds)
         with self._away_lock:
-            return any(0 <= now - stamp <= seconds for stamp in self._away_events)
+            return any(0 <= now - stamp <= window for stamp in self._away_events)
 
     def _drain_away_events(self) -> float | None:
         with self._away_lock:

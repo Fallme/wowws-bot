@@ -4753,23 +4753,6 @@ def recover_after_battle_fault(
     return ScreenState.UNKNOWN
 
 
-def can_auto_take_foreground(bot) -> bool:
-    """Automatic resume may only grab a window the user is already using.
-
-    If the game is a real window and some other application is in front, the
-    user is working elsewhere; stay paused instead of yanking the game back.
-    Unknown/fixture windows keep the legacy behaviour (allow).
-    """
-    try:
-        hwnd = int(getattr(bot, "hwnd", 0) or 0)
-        if not hwnd or not is_game_window(hwnd):
-            return True
-        from core.window import _foreground_matches
-        return bool(_foreground_matches(hwnd))
-    except Exception:
-        return True
-
-
 def wait_for_web_resume(
     limits,
     reporter,
@@ -4847,29 +4830,6 @@ def wait_for_web_resume(
                 if resumed_by_web
                 else "键盘操作已静默5秒"
             )
-            if (
-                bot is not None
-                and not resumed_by_web
-                and not can_auto_take_foreground(bot)
-            ):
-                # Keyboard quiet expired while the user is in another
-                # application: do not steal the foreground. Keep the pause
-                # latched until they return or press Continue.
-                if intervention is not None:
-                    intervention.latched = True
-                logger.info(
-                    "[USER] 键盘已静默，但游戏不在前台；保持暂停，等待切回游戏或点击继续"
-                )
-                reporter.update(
-                    "paused",
-                    "焦点在其它窗口；切回游戏或点击“继续”后恢复",
-                    paused_by_user=True,
-                    manual_intervention_latched=True,
-                    movement_mode="manual_pause",
-                    movement_reason="不抢占前台；等待用户切回游戏或点击继续",
-                )
-                time.sleep(max(0.01, float(poll_interval)))
-                continue
             if (
                 bot is not None
                 and intervention is not None
