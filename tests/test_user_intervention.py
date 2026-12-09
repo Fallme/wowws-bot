@@ -1,4 +1,6 @@
 import time
+
+import pytest
 from types import SimpleNamespace
 
 from core.intervention import UserInterventionMonitor, _keyboard_activity
@@ -541,3 +543,35 @@ def test_recent_away_is_true_until_the_window_expires():
     monitor._away_events.append(time_module.monotonic() - 1.0)
     assert monitor.recent_away(8.0) is True
     assert monitor.recent_away(0.5) is False
+
+
+def test_mouse_click_pauses_and_extends_like_a_key():
+    ticks = iter([100, 110, 110, 120])
+    clicks = iter([True, False, True])
+    monitor = UserInterventionMonitor(
+        7, pause_seconds=5, input_tick_reader=lambda: next(ticks),
+        keyboard_activity_reader=lambda: False,
+        mouse_activity_reader=lambda: next(clicks, False),
+        foreground_reader=lambda: 7)
+    monitor.reset()
+    controller = SimpleNamespace(last_injected_tick_ms=None)
+    assert monitor.poll(controller, now=10)
+    assert monitor.pause_until == pytest.approx(15)
+    monitor.poll(controller, now=12)
+    assert monitor.poll(controller, now=13)
+    assert monitor.pause_until == pytest.approx(18)
+    assert monitor.last_trigger == "mouse"
+
+
+def test_automation_mouse_click_is_ignored():
+    monitor = UserInterventionMonitor(
+        7, pause_seconds=5, input_tick_reader=lambda: 500,
+        keyboard_activity_reader=lambda: False,
+        mouse_activity_reader=lambda: True,
+        foreground_reader=lambda: 7)
+    monitor.reset()
+    monitor._last_seen_tick = 490
+    monitor._last_mouse_automation_tick = 500
+    controller = SimpleNamespace(last_injected_tick_ms=None)
+    assert not monitor.poll(controller, now=10)
+    assert monitor.pause_until == 0

@@ -125,6 +125,15 @@ def _automation_held_keys(controller) -> frozenset:
         return frozenset()
 
 
+_MOUSE_VKS = (0x01, 0x02, 0x04, 0x05, 0x06)  # L/R/M/X1/X2 buttons
+
+
+def _mouse_buttons() -> bool:
+    """True when a mouse button transitioned since the previous query."""
+    user32 = ctypes.windll.user32
+    return any(int(user32.GetAsyncKeyState(vk)) & 0x0001 for vk in _MOUSE_VKS)
+
+
 def _keys_down() -> frozenset:
     """Virtual keys currently held (high bit), for automation comparison."""
     user32 = ctypes.windll.user32
@@ -237,6 +246,7 @@ class UserInterventionMonitor:
         pause_path=None,
         input_tick_reader=None,
         keyboard_activity_reader=None,
+        mouse_activity_reader=None,
         foreground_reader=None,
         foreground_matcher=None,
     ):
@@ -251,6 +261,8 @@ class UserInterventionMonitor:
         self._keyboard_activity_reader = keyboard_activity_reader or (
             _keyboard_activity if input_tick_reader is None else lambda: True
         )
+        self._mouse_activity_reader = mouse_activity_reader or _mouse_buttons
+        self._last_mouse_automation_tick: int | None = None
         self._foreground_reader = foreground_reader or _foreground_window
         self._foreground_matcher = foreground_matcher or _same_game_surface
         self._last_seen_tick: int | None = None
@@ -410,10 +422,12 @@ class UserInterventionMonitor:
         was_paused = self.pause_until > now
         self.last_trigger = trigger
         self.last_user_input_at = now
-        self.pause_until = now + self.pause_seconds
+        self.pause_until = max(self.pause_until, now + self.pause_seconds)
         if was_paused and not self.latched:
             logger.info("[USER] 新的%s操作，暂停计时重置为 %.0f 秒",
-                        "切屏" if trigger == "window_switch" else "键盘", self.pause_seconds)
+                        "切屏" if trigger == "window_switch"
+                        else "鼠标" if trigger == "mouse" else "键盘",
+                        self.pause_seconds)
         was_latched = self.latched
         started_at = self.intervention_started_at
         if started_at is None:
@@ -464,6 +478,12 @@ class UserInterventionMonitor:
             for injected_tick in cls._automation_ticks(controller)
         )
 
+    def _mouse_is_automation(self, controller, current_tick: int) -> bool:
+        last = self._last_mouse_automation_tick
+        if last is not None and _tick_distance(current_tick, last) <= 1200:
+            return True
+        return self._matches_automation_tick(controller, current_tick)
+
     @classmethod
     def _matches_automation_tick(cls, controller, current_tick: int) -> bool:
         return any(
@@ -496,6 +516,11 @@ class UserInterventionMonitor:
             return
         self._last_seen_tick = current_tick
         self._keyboard_activity_reader()
+        try:
+            if self._mouse_activity_reader():
+                self._last_mouse_automation_tick = current_tick
+        except Exception:
+            pass
         if injected_ticks:
             self._automation_keyboard_quiet_until = (
                 time.monotonic() + AUTOMATION_KEY_SETTLE_SECONDS
@@ -582,6 +607,19 @@ class UserInterventionMonitor:
         self._last_seen_tick = current_tick
 
         self._log_countdown(now)
+        try:
+            mouse_pressed = bool(self._mouse_activity_reader())
+        except Exception:
+            mouse_pressed = False
+        if mouse_pressed and previous_tick is not None and (
+                current_tick != previous_tick):
+            if not self._mouse_is_automation(controller, current_tick):
+                if self.latched or now < self.pause_until:
+                    # Working elsewhere keeps the pause alive; the five
+                    # second quiet clock restarts from this click.
+                    self._note_user_intervention(now, trigger="mouse")
+                elif self._is_game_foreground(current_foreground):
+                    self._note_user_intervention(now, trigger="mouse")
         if previous_tick is None or current_tick == previous_tick:
             if self.latched:
                 # A long interaction is a forced pause: it only ends with an
