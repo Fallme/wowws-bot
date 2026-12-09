@@ -286,3 +286,18 @@ def test_local_model_installer_updates_config(monkeypatch, tmp_path):
     assert status["phase"] == "done" and status["installed"] is True
     assert saved["models"] == [control_server.LOCAL_MODEL_NAME]
     assert saved["api_url"] == control_server.LOCAL_MODEL_URL
+
+
+def test_dataset_status_counts_local_files(monkeypatch, tmp_path):
+    turns = tmp_path / "ai_turns.jsonl"
+    shots = tmp_path / "ai_shots"
+    shots.mkdir()
+    dataset = tmp_path / "dataset.jsonl"
+    turns.write_text('{"type":"turn"}\n{"type":"review"}\n', encoding="utf-8")
+    dataset.write_text('{"messages":[]}\n', encoding="utf-8")
+    (shots / "a.jpg").write_bytes(b"x")
+    monkeypatch.setattr(control_server, "AI_TURNS_PATH", turns)
+    monkeypatch.setattr(control_server, "AI_SHOTS_DIR", shots)
+    monkeypatch.setattr(control_server, "AI_DATASET_PATH", dataset)
+    status = control_server.dataset_status()
+    assert status["turns"] == 2 and status["shots"] == 1 and status["dataset"] == 1

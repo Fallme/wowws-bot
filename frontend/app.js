@@ -176,6 +176,8 @@ init().catch(error=>toast(error.message,true));
   const installLocal=document.getElementById("aiInstallLocal");
   const localStatus=document.getElementById("aiLocalStatus");
   const localLog=document.getElementById("aiLocalLog");
+  const exportDataset=document.getElementById("aiExportDataset");
+  const datasetStatus=document.getElementById("aiDatasetStatus");
   let timer=null;
   function openPanel(open){
     pop.hidden=!open;chip.setAttribute("aria-expanded",String(open));
@@ -197,6 +199,8 @@ init().catch(error=>toast(error.message,true));
         (local.detail?` · ${local.detail}`:"");
       if(local.log_tail){localLog.hidden=false;localLog.textContent=local.log_tail;}
       else{localLog.hidden=true;localLog.textContent="";}
+      const ds=data.dataset||{};
+      datasetStatus.textContent=`训练数据：${ds.turns||0} 轮 / ${ds.shots||0} 张图 / 数据集 ${ds.dataset||0} 条`;
       document.getElementById("aiConn").textContent=data.connected?"已连接":"未连接";
       document.getElementById("aiEndpoint").textContent=data.endpoint||"—";
       document.getElementById("aiHeartbeat").textContent=ai.heartbeat_age!=null?ai.heartbeat_age+" s":"—";
@@ -244,6 +248,15 @@ init().catch(error=>toast(error.message,true));
         perception:perception.value})});
       toast(perception.value==="vision"?"感知方式：视觉模型":"感知方式：OCR");
     }catch(error){toast(error.message||"保存感知方式失败",true);}
+  };
+  exportDataset.onclick=async()=>{
+    exportDataset.disabled=true;exportDataset.textContent="导出中…";
+    try{
+      const data=await api("/api/ai/dataset/export",{method:"POST",body:"{}"});
+      toast(data.ok?`已导出 ${data.count} 条训练样本（仅本机）`:`导出失败：${data.error||data.log||"未知错误"}`,!data.ok);
+      await refresh();
+    }catch(error){toast(error.message||"导出失败",true);}
+    finally{exportDataset.disabled=false;exportDataset.textContent="导出训练数据（仅本机）";}
   };
   installLocal.onclick=async()=>{
     installLocal.disabled=true;installLocal.textContent="安装中…";

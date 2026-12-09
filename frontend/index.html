@@ -11,7 +11,7 @@
     <link rel="icon" href="/favicon.ico?v=20261105_1" sizes="any" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261105_1" />
     <link rel="manifest" href="/manifest.webmanifest?v=20261105_1" />
-    <link rel="stylesheet" href="/styles.css?v=20261209_vlm" />
+    <link rel="stylesheet" href="/styles.css?v=20261209_dataset" />
     <link rel="stylesheet" href="/custom_ship.css?v=20260927_2" />
     <link rel="stylesheet" href="/themes/base.css?v=20261101_1" />
     <script>
@@ -74,6 +74,8 @@
               <div class="ai-actions"><button type="button" class="update-check" id="aiInstallLocal">一键安装本地视觉模型（约 5GB）</button></div>
               <p class="update-note" id="aiLocalStatus">本地视觉模型：未安装</p>
               <pre class="ai-operator-log" id="aiLocalLog" hidden></pre>
+              <div class="ai-actions"><button type="button" class="update-check" id="aiExportDataset">导出训练数据（仅本机）</button></div>
+              <p class="update-note" id="aiDatasetStatus">训练数据：0 轮 / 0 张图 / 数据集 0 条</p>
               <p class="update-note" id="aiNote">默认关闭；开启「AI 操作」会自动启动内置 AI。</p>
               <p class="update-note" id="aiOperator">内置 AI：未运行</p>
               <pre class="ai-operator-log" id="aiOperatorLog" hidden></pre>

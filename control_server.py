@@ -64,6 +64,9 @@ LOCAL_MODEL_NAME = "qwen2.5vl:7b"
 LOCAL_MODEL_URL = "http://127.0.0.1:11434/v1"
 LOCAL_MODEL_STATE = DATA_DIR / "ai_local_model.json"
 LOCAL_MODEL_LOCK = threading.Lock()
+AI_TURNS_PATH = DATA_DIR / "ai_turns.jsonl"
+AI_SHOTS_DIR = DATA_DIR / "ai_shots"
+AI_DATASET_PATH = DATA_DIR / "ai_dataset_llamafactory.jsonl"
 AUTO_UPDATE_LOCK = threading.Lock()
 AUTO_UPDATE_STATE: dict = {"started": False, "result": None}
 
@@ -166,7 +169,8 @@ def ai_status() -> dict:
               "connected": False,
               "endpoint": f"http://127.0.0.1:{session.get('port')}" if session.get("port") else "",
               "ai": None, "error": "", "operator": operator_status(),
-              "local_model": local_model_status()}
+              "local_model": local_model_status(),
+              "dataset": dataset_status()}
     if not session:
         return status
     try:
@@ -584,6 +588,43 @@ def start_local_model_install() -> dict:
 
     threading.Thread(target=run, name="local-vlm-install", daemon=True).start()
     return {"ok": True, "started": True, **local_model_status()}
+
+
+def _count_lines(path: Path) -> int:
+    try:
+        return sum(1 for _ in path.open("r", encoding="utf-8", errors="replace"))
+    except OSError:
+        return 0
+
+
+def dataset_status() -> dict:
+    return {
+        "turns": _count_lines(AI_TURNS_PATH),
+        "shots": len(list(AI_SHOTS_DIR.glob("*.jpg"))) if AI_SHOTS_DIR.exists() else 0,
+        "dataset": _count_lines(AI_DATASET_PATH),
+        "dataset_path": str(AI_DATASET_PATH),
+    }
+
+
+def export_dataset() -> dict:
+    flags = 0x08000000 if os.name == "nt" else 0
+    try:
+        result = subprocess.run(
+            [sys.executable, str(BASE_DIR / "tools" / "ai_export_dataset.py")],
+            capture_output=True, text=True, timeout=180,
+            creationflags=flags, cwd=str(BASE_DIR))
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"ok": False, "error": str(error)[:300]}
+    line = (result.stdout or "").strip().splitlines()[-1:] or [""]
+    count = 0
+    if line and line[0].startswith("exported="):
+        try:
+            count = int(line[0].split()[0].split("=", 1)[1])
+        except (IndexError, ValueError):
+            count = 0
+    return {"ok": result.returncode == 0, "count": count,
+            "output": str(AI_DATASET_PATH),
+            "log": ((result.stdout or "") + (result.stderr or ""))[-800:]}
 
 
 def operator_status() -> dict:
@@ -2305,6 +2346,12 @@ class ControlHandler(SimpleHTTPRequestHandler):
                 return
             if path == "/api/ai/check":
                 self._json(ai_check_connectivity())
+                return
+            if path == "/api/ai/dataset/export":
+                self._json(export_dataset())
+                return
+            if path == "/api/ai/dataset/status":
+                self._json(dataset_status())
                 return
             if path == "/api/ai/local-model/install":
                 self._json(start_local_model_install())
