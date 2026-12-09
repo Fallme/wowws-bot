@@ -375,6 +375,27 @@ def activate_window(hwnd):
         return False
 
 
+def _window_fills_monitor(hwnd) -> bool:
+    """True when the client already covers its monitor (borderless/maxed).
+
+    Such a window must never receive SW_MAXIMIZE again: on a borderless
+    client it toggles the decorations and flashes the screen.
+    """
+    try:
+        import win32api
+        monitor = win32api.MonitorFromWindow(
+            int(hwnd), win32con.MONITOR_DEFAULTTONEAREST)
+        info = win32api.GetMonitorInfo(monitor)
+        left, top, right, bottom = info["Monitor"]
+        client = get_client_rect(hwnd)
+        return (
+            client["left"] <= left + 2 and client["top"] <= top + 2
+            and client["right"] >= right - 2 and client["bottom"] >= bottom - 2
+        )
+    except Exception:
+        return win32gui.IsZoomed(int(hwnd))
+
+
 def maximize_game_window(hwnd, force: bool = False) -> bool:
     """Restore the window, or maximize only when the run explicitly asks."""
     if _interaction_paused():
@@ -387,7 +408,8 @@ def maximize_game_window(hwnd, force: bool = False) -> bool:
             # Never re-issue SW_MAXIMIZE to an already maximized or
             # borderless-fullscreen client: it toggles decorations and
             # flashes the whole screen.
-            if not win32gui.IsZoomed(int(hwnd)):
+            if (not win32gui.IsZoomed(int(hwnd))
+                    and not _window_fills_monitor(int(hwnd))):
                 ctypes.windll.user32.ShowWindow(int(hwnd), win32con.SW_MAXIMIZE)
                 time.sleep(0.18)
         elif win32gui.IsIconic(int(hwnd)):

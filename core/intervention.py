@@ -8,6 +8,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import threading
 import time
 
 
@@ -269,6 +270,11 @@ class UserInterventionMonitor:
         self._resume_foreground_until = 0.0
         self._automation_keyboard_quiet_until = 0.0
         self.last_trigger = ""
+        # A 50 ms foreground watcher records short away-and-back switches that
+        # an OCR-bound poll (1-3 s per tick) would otherwise miss entirely.
+        self._foreground_watcher = None
+        self._away_lock = threading.Lock()
+        self._away_events: list[float] = []
 
     def _is_game_foreground(self, hwnd: int | None) -> bool:
         try:
@@ -276,6 +282,39 @@ class UserInterventionMonitor:
         except Exception:
             logger.debug("前台窗口归属判断失败", exc_info=True)
             return int(hwnd or 0) == self.hwnd
+
+    def _start_foreground_watcher(self):
+        if self._foreground_watcher is not None:
+            return
+        if self._foreground_reader is not _foreground_window:
+            return  # tests/custom adapters drive the reader themselves
+
+        def watch():
+            last = None
+            while True:
+                try:
+                    current = self._foreground_reader()
+                except Exception:
+                    current = None
+                if current and last is not None:
+                    if self._is_game_foreground(last) and not self._is_game_foreground(current):
+                        with self._away_lock:
+                            self._away_events.append(time.monotonic())
+                            del self._away_events[:-8]
+                last = current
+                time.sleep(0.05)
+
+        self._foreground_watcher = threading.Thread(
+            target=watch, name="foreground-watch", daemon=True)
+        self._foreground_watcher.start()
+
+    def _drain_away_events(self) -> float | None:
+        with self._away_lock:
+            if not self._away_events:
+                return None
+            latest = self._away_events[-1]
+            self._away_events.clear()
+        return latest
 
     def reset(self):
         self._last_seen_tick = self._input_tick_reader()
@@ -512,6 +551,16 @@ class UserInterventionMonitor:
                 self.hwnd,
                 current_foreground,
                 self.pause_seconds,
+            )
+            self._note_user_intervention(now, trigger="window_switch")
+        away_at = self._drain_away_events()
+        if away_at is not None and self._is_game_foreground(current_foreground):
+            # The user switched away and back between two polls (an OCR tick
+            # can last seconds), so the foreground snapshot alone showed no
+            # change. The watcher caught it; pause immediately.
+            logger.info(
+                "[USER] 检测到短暂切屏（%.1f 秒前切走又切回），补记暂停",
+                max(0.0, now - away_at),
             )
             self._note_user_intervention(now, trigger="window_switch")
         current_tick = self._input_tick_reader()

@@ -518,3 +518,15 @@ def test_user_key_while_steering_still_pauses(monkeypatch):
     intervention_module._KEY_DOWN_SINCE[0x57] = time.monotonic() - 1
     assert monitor.command_generation_paused(controller=controller)
     intervention_module._KEY_DOWN_SINCE.clear()
+
+
+def test_quick_switch_seen_by_watcher_pauses_even_when_poll_saw_continuity():
+    import time as time_module
+    monitor = UserInterventionMonitor(
+        7, pause_seconds=5, input_tick_reader=lambda: 100,
+        foreground_reader=lambda: 7, keyboard_activity_reader=lambda: False)
+    monitor.reset()
+    monitor._away_events.append(time_module.monotonic() - 0.4)
+    controller = SimpleNamespace(last_injected_tick_ms=9000)
+    assert monitor.poll(controller, now=10)
+    assert monitor.last_trigger == "window_switch"

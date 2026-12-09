@@ -807,9 +807,11 @@ def restore_game_foreground_after_pause(bot: BattleBot, source: str) -> bool:
         return False
     logger.info("[SYSTEM] %s，尝试恢复《战舰世界》前台", source)
     if ensure_bound_game_foreground(bot):
-        # Do not re-apply SW_MAXIMIZE on every pause/resume: on a borderless
-        # client that toggles window decorations and makes the screen flash
-        # (the HUD even blanks for a frame). The mode is applied once at start.
+        # Resume should restore the requested window mode, but only for a
+        # window that is actually smaller than its monitor: maximizing an
+        # already borderless/maximized client toggles decorations and flashes.
+        if os.environ.get("WOWS_MAXIMIZE_WINDOW", "0") == "1":
+            maximize_game_window(int(getattr(bot, "hwnd", 0) or 0), force=True)
         logger.info("[SYSTEM] 游戏前台已恢复，下一步重新识别当前场景")
         return True
     if operation_paused(bot):
