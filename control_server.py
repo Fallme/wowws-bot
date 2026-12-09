@@ -505,7 +505,8 @@ def operator_stop() -> dict:
         time.sleep(0.2)
     if pid and operator_status()["running"] and os.name == "nt":
         subprocess.run(["taskkill", "/PID", str(pid), "/F"],
-                       capture_output=True, check=False)
+                       capture_output=True, check=False,
+                       creationflags=0x08000000)
     try:
         AI_OPERATOR_STATE.unlink(missing_ok=True)
     except OSError:

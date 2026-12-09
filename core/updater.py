@@ -400,9 +400,10 @@ def _proxy_listening(proxy_url: str) -> bool:
 
 
 def _git(args: list[str], *, env=None, timeout: float = 120.0):
+    flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
     return subprocess.run(["git", "-C", str(BASE_DIR), *args],
                           capture_output=True, text=True, timeout=timeout,
-                          env=env)
+                          env=env, creationflags=flags)
 
 
 def apply_update() -> dict[str, Any]:
