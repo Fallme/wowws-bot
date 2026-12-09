@@ -384,8 +384,12 @@ def maximize_game_window(hwnd, force: bool = False) -> bool:
         if not win32gui.IsWindow(int(hwnd)):
             return False
         if force:
-            ctypes.windll.user32.ShowWindow(int(hwnd), win32con.SW_MAXIMIZE)
-            time.sleep(0.18)
+            # Never re-issue SW_MAXIMIZE to an already maximized or
+            # borderless-fullscreen client: it toggles decorations and
+            # flashes the whole screen.
+            if not win32gui.IsZoomed(int(hwnd)):
+                ctypes.windll.user32.ShowWindow(int(hwnd), win32con.SW_MAXIMIZE)
+                time.sleep(0.18)
         elif win32gui.IsIconic(int(hwnd)):
             # Only un-minimize.  The game keeps its previous mode: windowed,
             # borderless fullscreen or exclusive fullscreen, at the user's size.
