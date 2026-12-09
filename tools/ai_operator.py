@@ -15,8 +15,11 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import numpy as np
 from collections import deque
 from pathlib import Path
+
+import cv2
 
 ROOT = Path(__file__).resolve().parent.parent
 SESSION_PATH = ROOT / "data" / "ai_session.json"
@@ -229,6 +232,7 @@ class SashMemory:
 
 TRAIN_TURNS_PATH = ROOT / "data" / "ai_turns.jsonl"
 TRAIN_SHOTS_DIR = ROOT / "data" / "ai_shots"
+RETENTION_DAYS = max(1, int(os.environ.get("WOWS_AI_DATA_RETENTION_DAYS", "7")))
 
 
 def _num_delta(new, old):
@@ -265,12 +269,14 @@ class TrainingLogger:
     """Append-only turn log with delayed outcome backfill and round reviews."""
 
     def __init__(self, turns_path=TRAIN_TURNS_PATH, shots_dir=TRAIN_SHOTS_DIR,
-                 max_shots=2000, save_every=5, perception="ocr"):
+                 max_shots=1000, save_every=5, perception="ocr",
+                 retention_days=RETENTION_DAYS):
         self.turns_path = Path(turns_path)
         self.shots_dir = Path(shots_dir)
         self.max_shots = max(0, max_shots)
         self.save_every = max(1, save_every)
         self.perception = perception
+        self.retention_days = max(1, int(retention_days))
         self.round_id = 0
         self.turn = 0
         self.pending = None
@@ -281,9 +287,41 @@ class TrainingLogger:
         try:
             self.turns_path.parent.mkdir(parents=True, exist_ok=True)
             self.shots_dir.mkdir(parents=True, exist_ok=True)
+            self._prune()
             self.shot_count = len(list(self.shots_dir.glob("*.jpg")))
         except OSError:
             pass
+
+    def _prune(self):
+        """Delete unsubmitted local data older than the retention window."""
+        cutoff = time.time() - self.retention_days * 86400
+        try:
+            for shot in self.shots_dir.glob("*.jpg"):
+                if shot.stat().st_mtime < cutoff:
+                    shot.unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            lines = self.turns_path.read_text(encoding="utf-8",
+                                              errors="replace").splitlines()
+        except OSError:
+            return
+        kept = []
+        for line in lines[-20000:]:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            stamp = record.get("ts") or record.get("finished_at")
+            if isinstance(stamp, (int, float)) and stamp < cutoff:
+                continue
+            kept.append(line)
+        if len(kept) != len(lines):
+            try:
+                self.turns_path.write_text(chr(10).join(kept) + (chr(10) if kept else ""),
+                                           encoding="utf-8")
+            except OSError:
+                pass
 
     def _append(self, record):
         try:
@@ -359,7 +397,8 @@ class TrainingLogger:
             name = f"round{self.round_id:03d}_turn{self.turn:05d}.jpg"
             path = self.shots_dir / name
             try:
-                path.write_bytes(image_bytes)
+                encoded = self._compress(image_bytes)
+                path.write_bytes(encoded if encoded else image_bytes)
                 try:
                     shot = str(path.relative_to(ROOT)).replace("\\", "/")
                 except ValueError:
@@ -376,6 +415,21 @@ class TrainingLogger:
             "tool_response": response if isinstance(response, dict) else {},
             "latency_ms": latency_ms, "screenshot": shot,
         }
+
+    @staticmethod
+    def _compress(image_bytes):
+        try:
+            image = cv2.imdecode(np.frombuffer(image_bytes, np.uint8), cv2.IMREAD_COLOR)
+            if image is None:
+                return None
+            height, width = image.shape[:2]
+            if width > 960:
+                image = cv2.resize(image, (960, max(1, round(height * 960 / width))),
+                                   interpolation=cv2.INTER_AREA)
+            ok, encoded = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+            return encoded.tobytes() if ok else None
+        except Exception:
+            return None
 
     def _flush_pending(self, new_state):
         if not self.pending:

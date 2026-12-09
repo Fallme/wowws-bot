@@ -301,3 +301,84 @@ def test_dataset_status_counts_local_files(monkeypatch, tmp_path):
     monkeypatch.setattr(control_server, "AI_DATASET_PATH", dataset)
     status = control_server.dataset_status()
     assert status["turns"] == 2 and status["shots"] == 1 and status["dataset"] == 1
+
+
+def test_match_report_bundles_local_data_without_key(monkeypatch, tmp_path):
+    import json as json_module
+    import zipfile
+
+    monkeypatch.setattr(control_server, "AI_CONFIG_PATH", tmp_path / "ai_config.json")
+    turns = tmp_path / "ai_turns.jsonl"
+    shots = tmp_path / "ai_shots"
+    shots.mkdir()
+    import cv2
+    import numpy as np
+    image = shots / "shot.jpg"
+    ok, encoded = cv2.imencode(".jpg", np.zeros((12, 16, 3), np.uint8))
+    image.write_bytes(encoded.tobytes())
+    dataset = tmp_path / "dataset.jsonl"
+    report_dir = tmp_path / "reports"
+    memory = tmp_path / "memory.json"
+    memory.write_text('{"episodes":[]}', encoding="utf-8")
+    turns.write_text(json_module.dumps({
+        "type": "turn", "turn": 1, "screenshot": str(image),
+    }) + "\n" + json_module.dumps({"type": "review", "round": 1, "turns": 1}) + "\n",
+        encoding="utf-8")
+    control_server.save_ai_config({"api_url": "http://x/v1", "api_key": "secret-key",
+                                   "models": "m"})
+    monkeypatch.setattr(control_server, "AI_TURNS_PATH", turns)
+    monkeypatch.setattr(control_server, "AI_SHOTS_DIR", shots)
+    monkeypatch.setattr(control_server, "AI_DATASET_PATH", dataset)
+    monkeypatch.setattr(control_server, "AI_REPORT_DIR", report_dir)
+    monkeypatch.setattr(control_server, "AI_MEMORY_PATH", memory)
+
+    result = control_server.build_match_report()
+    assert result["ok"] is True and result["screenshots"] == 1
+    with zipfile.ZipFile(result["path"]) as archive:
+        names = archive.namelist()
+        summary = json_module.loads(archive.read("summary.json"))
+    assert any(name.startswith("shots/") and name.endswith(".jpg") for name in names)
+    assert "secret-key" not in json_module.dumps(summary)
+    assert summary["reviews"][0]["round"] == 1
+
+
+def test_submit_match_report_uploads_zip(monkeypatch, tmp_path):
+    import json as json_module
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    monkeypatch.setattr(control_server, "AI_CONFIG_PATH", tmp_path / "ai_config.json")
+    monkeypatch.setattr(control_server, "AI_TURNS_PATH", tmp_path / "turns.jsonl")
+    monkeypatch.setattr(control_server, "AI_SHOTS_DIR", tmp_path / "shots")
+    monkeypatch.setattr(control_server, "AI_DATASET_PATH", tmp_path / "dataset.jsonl")
+    monkeypatch.setattr(control_server, "AI_REPORT_DIR", tmp_path / "reports")
+    monkeypatch.setattr(control_server, "AI_MEMORY_PATH", tmp_path / "memory.json")
+    (tmp_path / "shots").mkdir()
+    (tmp_path / "turns.jsonl").write_text('{"type":"review","turns":1}\n', encoding="utf-8")
+    seen = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            seen["zip"] = self.rfile.read(length)[:2]
+            body = json_module.dumps({"ok": True, "id": "abc123"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("WOWS_REPORT_URL",
+                           f"http://127.0.0.1:{server.server_address[1]}/report")
+        result = control_server.submit_match_report()
+        assert result["uploaded"] is True
+        assert result["server_id"] == "abc123"
+        assert seen["zip"] == b"PK"
+    finally:
+        server.shutdown()

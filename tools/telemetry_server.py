@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -230,7 +231,38 @@ class Handler(BaseHTTPRequestHandler):
         self._json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
 
     def do_POST(self):
-        if self.path.rstrip("/") not in {"/heartbeat", "/wows-telemetry/heartbeat"}:
+        path = self.path.rstrip("/")
+        if path in {"/report", "/wows-telemetry/report"}:
+            limit = 25 * 1024 * 1024
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > limit:
+                self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                           {"error": "report_too_large"})
+                return
+            data = self.rfile.read(length)
+            if not data.startswith(b"PK"):
+                self._json(HTTPStatus.BAD_REQUEST, {"error": "not_a_zip"})
+                return
+            digest = hashlib.sha256(data).hexdigest()[:12]
+            directory = self.server.report_dir
+            try:
+                directory.mkdir(parents=True, exist_ok=True)
+                name = f"{time.strftime('%Y%m%d_%H%M%S')}_{digest}.zip"
+                (directory / name).write_bytes(data)
+                reports = sorted(directory.glob("*.zip"),
+                                 key=lambda item: item.stat().st_mtime, reverse=True)
+                for stale in reports[200:]:
+                    stale.unlink(missing_ok=True)
+            except OSError as error:
+                self._json(HTTPStatus.INTERNAL_SERVER_ERROR,
+                           {"error": f"store_failed: {error}"})
+                return
+            self._json(HTTPStatus.OK, {"ok": True, "id": digest, "size": len(data)})
+            return
+        if path not in {"/heartbeat", "/wows-telemetry/heartbeat"}:
             self._json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
             return
         try:
@@ -248,6 +280,8 @@ class Handler(BaseHTTPRequestHandler):
 def serve(host: str, port: int, db: Path):
     store = Store(db)
     server = ThreadingHTTPServer((host, port), Handler)
+    server.report_dir = Path(os.environ.get("WOWS_REPORT_DIR")
+                             or db.parent / "reports")
     server.store = store
     server.serve_forever()
 

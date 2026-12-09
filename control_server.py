@@ -25,6 +25,8 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
+import cv2
+import numpy as np
 import yaml
 
 from core import updater
@@ -67,6 +69,8 @@ LOCAL_MODEL_LOCK = threading.Lock()
 AI_TURNS_PATH = DATA_DIR / "ai_turns.jsonl"
 AI_SHOTS_DIR = DATA_DIR / "ai_shots"
 AI_DATASET_PATH = DATA_DIR / "ai_dataset_llamafactory.jsonl"
+AI_MEMORY_PATH = DATA_DIR / "ai_memory.json"
+AI_REPORT_DIR = DATA_DIR / "reports"
 AUTO_UPDATE_LOCK = threading.Lock()
 AUTO_UPDATE_STATE: dict = {"started": False, "result": None}
 
@@ -625,6 +629,122 @@ def export_dataset() -> dict:
     return {"ok": result.returncode == 0, "count": count,
             "output": str(AI_DATASET_PATH),
             "log": ((result.stdout or "") + (result.stderr or ""))[-800:]}
+
+
+def _compact_turn(record):
+    state = record.get("state") or {}
+    keep = {key: state.get(key) for key in (
+        "health", "speed_knots", "ship", "heading", "island_distance",
+        "minimap_distance_km", "target_distance_km", "movement_reason",
+        "inside_capture_point", "capture_zone_label", "reload_ready",
+        "torpedoes_incoming") if key in state}
+    keep["enemies"] = len(state.get("contacts") or [])
+    return {"round": record.get("round"), "turn": record.get("turn"),
+            "ts": record.get("ts"), "perception": record.get("perception"),
+            "state": keep, "action": record.get("action"),
+            "tool_response": record.get("tool_response"),
+            "result": record.get("result")}
+
+
+def _report_image(source: Path) -> bytes | None:
+    try:
+        image = cv2.imdecode(np.frombuffer(source.read_bytes(), np.uint8),
+                             cv2.IMREAD_COLOR)
+        if image is None:
+            return None
+        height, width = image.shape[:2]
+        if width > 800:
+            image = cv2.resize(image, (800, max(1, round(height * 800 / width))),
+                               interpolation=cv2.INTER_AREA)
+        ok, encoded = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
+        return encoded.tobytes() if ok else None
+    except OSError:
+        return None
+
+
+def build_match_report(max_turns=500, max_shots=10, max_mb=15) -> dict:
+    """Package local review data for a user to attach to feedback manually."""
+    import zipfile
+    AI_REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    path = AI_REPORT_DIR / f"wows_report_{stamp}.zip"
+    config = load_ai_config()
+    public_config = {k: v for k, v in public_ai_config(config).items()
+                     if k != "api_key"}
+    reviews, turns, shots = [], [], []
+    try:
+        lines = AI_TURNS_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    for line in lines[-max_turns:]:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        (reviews if record.get("type") == "review" else turns).append(record)
+        shot = record.get("screenshot")
+        if shot and len(shots) < max_shots:
+            shots.append(shot)
+    summary = {
+        "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "version": updater.local_version(),
+        "config": public_config,
+        "local_model": local_model_status(),
+        "dataset": dataset_status(),
+        "reviews": reviews[-50:],
+        "turns": len(turns),
+        "note": "本报告仅在本机生成，不会自动上传；请手动附加到反馈中。",
+    }
+    included, total = 0, 0
+    limit = max_mb * 1024 * 1024
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("summary.json", json.dumps(summary, ensure_ascii=False, indent=2))
+        compact = [_compact_turn(item) for item in turns]
+        archive.writestr("turns.jsonl",
+                         chr(10).join(json.dumps(item, ensure_ascii=False) for item in compact))
+        try:
+            archive.writestr("memory.json", AI_MEMORY_PATH.read_text(encoding="utf-8"))
+        except OSError:
+            pass
+        for shot in shots:
+            source = (Path(shot) if Path(shot).is_absolute() else BASE_DIR / shot)
+            if not source.exists():
+                continue
+            payload = _report_image(source)
+            if not payload:
+                continue
+            if total + len(payload) > limit:
+                break
+            archive.writestr(f"shots/{included + 1:02d}.jpg", payload)
+            total += len(payload)
+            included += 1
+    size_mb = round(path.stat().st_size / 1024 / 1024, 2)
+    return {"ok": True, "path": str(path), "size_mb": size_mb,
+            "screenshots": included, "turns": len(turns),
+            "note": "报告仅在本机生成，可手动附加到反馈中"}
+
+
+def submit_match_report() -> dict:
+    report = build_match_report()
+    if not report.get("ok"):
+        return report
+    url = (os.environ.get("WOWS_REPORT_URL", "").strip()
+           or "https://aimemo.online/wows-telemetry/report")
+    try:
+        data = Path(report["path"]).read_bytes()
+        request = urllib.request.Request(
+            url, data=data, method="POST",
+            headers={"Content-Type": "application/zip",
+                     "X-Report-Version": updater.local_version()},
+        )
+        with urllib.request.urlopen(request, timeout=120) as response:
+            answer = json.loads(response.read() or b"{}")
+        report.update(uploaded=True, server=url, server_id=answer.get("id", ""))
+    except Exception as error:  # noqa: BLE001
+        report.update(uploaded=False, server=url, error=str(error)[:300])
+    report["note"] = ("已上传到训练服务器" if report.get("uploaded")
+                      else "上传失败，报告已保留在本机，可手动附加到反馈")
+    return report
 
 
 def operator_status() -> dict:
@@ -2346,6 +2466,12 @@ class ControlHandler(SimpleHTTPRequestHandler):
                 return
             if path == "/api/ai/check":
                 self._json(ai_check_connectivity())
+                return
+            if path == "/api/ai/report/export":
+                self._json(build_match_report())
+                return
+            if path == "/api/ai/report/submit":
+                self._json(submit_match_report())
                 return
             if path == "/api/ai/dataset/export":
                 self._json(export_dataset())
