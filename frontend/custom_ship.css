@@ -199,6 +199,25 @@
   margin-left: auto;
   flex-shrink: 0;
 }
+.window-mode-switch {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+}
+.window-mode-label {
+  color: var(--muted, #a8b6b8);
+  font-size: 10px;
+  letter-spacing: .08em;
+  white-space: nowrap;
+}
+.window-mode-switch .ocr-device-switch button {
+  padding: 4px 6px;
+  font-size: 10px;
+}
+@media (max-width: 1100px) {
+  .window-mode-label { display: none; }
+}
 .ocr-toolbar-label { color: #a8b6b8; font-size: 10px; letter-spacing: .08em; }
 .ocr-device-switch {
   display: inline-flex;

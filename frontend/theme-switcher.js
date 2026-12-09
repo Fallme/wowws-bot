@@ -11,7 +11,7 @@
     pixel: "light-gold"
   };
   var STORAGE_KEY = "wowsConsoleTheme";
-  var VERSION = "20261205_a";
+  var VERSION = "20261209_window";
   var root = document.documentElement;
   var meta = document.getElementById("themeColorMeta");
   var trigger = document.getElementById("themeTrigger");

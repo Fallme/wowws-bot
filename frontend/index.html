@@ -12,8 +12,8 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261105_1" />
     <link rel="manifest" href="/manifest.webmanifest?v=20261105_1" />
     <link rel="stylesheet" href="/styles.css?v=20261209_dataset" />
-    <link rel="stylesheet" href="/custom_ship.css?v=20260927_2" />
-    <link rel="stylesheet" href="/themes/base.css?v=20261101_1" />
+    <link rel="stylesheet" href="/custom_ship.css?v=20261209_window" />
+    <link rel="stylesheet" href="/themes/base.css?v=20261209_window" />
     <script>
       (function () {
         var themes = ["classic", "light-gold"];
@@ -187,6 +187,13 @@
           <div class="section-title live-section-title">
             <h2>当前状态<span class="stage-title" id="movementMode">等待任务</span></h2>
             <p class="stage-reason" id="movementReason">配置预设后即可开始</p>
+            <div class="window-mode-switch" title="下次任务生效：保持最大会最大化游戏窗口；保持原设不改变你当前的窗口模式与大小">
+              <span class="window-mode-label">游戏窗口</span>
+              <div class="ocr-device-switch" role="group" aria-label="游戏窗口模式，下次任务生效">
+                <button type="button" data-window-mode="original" aria-pressed="true">保持原设</button>
+                <button type="button" data-window-mode="max" aria-pressed="false">保持最大</button>
+              </div>
+            </div>
             <div class="ocr-toolbar" title="切换在下次任务生效；显卡组件自动安装，失败回退 CPU">
               <span class="ocr-toolbar-label" id="ocrRuntimeStatus" role="status">OCR 待机</span>
               <input type="hidden" id="ocrDevice" value="nvidia" />
@@ -251,7 +258,7 @@
       </section>
     </main>
     <script src="/minimap.js?v=20261206_trail" defer></script>
-    <div class="toast" id="toast" role="status"></div><script src="/update-panel.js?v=20261209_report" defer></script><script src="/theme-switcher.js?v=20261029_2" defer></script><script src="/preparation.js?v=20261205_1" defer></script><script src="/app.js?v=20261209_exit" defer></script>
+    <div class="toast" id="toast" role="status"></div><script src="/update-panel.js?v=20261209_report" defer></script><script src="/theme-switcher.js?v=20261209_window" defer></script><script src="/preparation.js?v=20261205_1" defer></script><script src="/app.js?v=20261209_window" defer></script>
   <dialog id="helmDialog" aria-label="海图试航" style="width:min(1100px,94vw);height:min(850px,92vh);padding:0;border:1px solid var(--line-2,#777);border-radius:9px;background:var(--surface,#fff)">
   <form method="dialog" style="height:40px;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-bottom:1px solid var(--line,#ddd);color:var(--ink,currentColor)"><strong>海图试航</strong><button type="submit" aria-label="关闭海图试航" title="关闭" style="width:28px;height:28px;padding:0;border:1px solid var(--line-2,#ccd1d2);border-radius:50%;background:var(--surface-2,#f4f5f6);color:inherit;font:20px/1 system-ui;cursor:pointer">×</button></form>
   <iframe title="模拟驾驶大地图" style="display:block;border:0;width:100%;height:calc(100% - 40px)"></iframe>

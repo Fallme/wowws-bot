@@ -300,10 +300,21 @@ init().catch(error=>toast(error.message,true));
 })();
 
 
-/* 窗口最大化选项（默认关闭：保持用户当前窗口模式） */
+/* 窗口最大化选项（默认关闭：保持用户当前窗口模式）
+   当前状态栏的“游戏窗口”切换与预设里的复选框读写同一个设置。 */
 (function(){
   const box=document.getElementById("maximizeWindow");
-  if(!box)return;
-  try{box.checked=localStorage.getItem("wows_maximize_window")==="1";}catch(error){}
-  box.onchange=()=>{try{localStorage.setItem("wows_maximize_window",box.checked?"1":"0");}catch(error){}};
+  const buttons=Array.from(document.querySelectorAll("[data-window-mode]"));
+  if(!box&&!buttons.length)return;
+  const apply=(value)=>{
+    const maximize=value==="max";
+    if(box)box.checked=maximize;
+    buttons.forEach((button)=>button.setAttribute("aria-pressed",
+      String((button.dataset.windowMode==="max")===maximize)));
+    try{localStorage.setItem("wows_maximize_window",maximize?"1":"0");}catch(error){}
+  };
+  let saved="0";try{saved=localStorage.getItem("wows_maximize_window")||"0";}catch(error){}
+  apply(saved==="1"?"max":"original");
+  if(box)box.onchange=()=>apply(box.checked?"max":"original");
+  buttons.forEach((button)=>{button.onclick=()=>apply(button.dataset.windowMode);});
 })();
