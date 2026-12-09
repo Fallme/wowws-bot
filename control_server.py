@@ -60,6 +60,10 @@ AI_PRESET = {
     "models": [],
 }
 AI_SAMPLE_DIR = BASE_DIR / "assets" / "ai_samples"
+LOCAL_MODEL_NAME = "qwen2.5vl:7b"
+LOCAL_MODEL_URL = "http://127.0.0.1:11434/v1"
+LOCAL_MODEL_STATE = DATA_DIR / "ai_local_model.json"
+LOCAL_MODEL_LOCK = threading.Lock()
 AUTO_UPDATE_LOCK = threading.Lock()
 AUTO_UPDATE_STATE: dict = {"started": False, "result": None}
 
@@ -94,9 +98,11 @@ def load_ai_config() -> dict:
         models = [item.strip() for item in models.replace("，", ",").split(",")]
     if not isinstance(models, list):
         models = []
+    perception = str(data.get("perception") or "ocr").strip().lower()
     return {
         "observe": bool(data.get("observe", False)),
         "operate": bool(data.get("operate", False)),
+        "perception": perception if perception in {"ocr", "vision"} else "ocr",
         "api_url": str(data.get("api_url") or AI_PRESET["api_url"]).strip(),
         "api_key": str(data.get("api_key") or AI_PRESET["api_key"]).strip(),
         "models": [str(item).strip()[:80] for item in models if str(item).strip()][:8],
@@ -122,6 +128,7 @@ def public_ai_config(config: dict | None = None) -> dict:
     return {
         "observe": config["observe"],
         "operate": config["operate"],
+        "perception": config["perception"],
         "api_url": config["api_url"],
         "api_key_set": bool(config["api_key"]),
         "models": config["models"],
@@ -158,7 +165,8 @@ def ai_status() -> dict:
     status = {"configured": public_ai_config(config), "running": bool(session),
               "connected": False,
               "endpoint": f"http://127.0.0.1:{session.get('port')}" if session.get("port") else "",
-              "ai": None, "error": "", "operator": operator_status()}
+              "ai": None, "error": "", "operator": operator_status(),
+              "local_model": local_model_status()}
     if not session:
         return status
     try:
@@ -199,6 +207,9 @@ def ai_update_config(payload: dict) -> dict:
     models = [str(item).strip()[:80] for item in models if str(item).strip()][:8]
     api_url = str(payload.get("api_url", "") or "").strip()[:500]
     patch = {"api_url": api_url, "models": models}
+    perception = str(payload.get("perception") or "").strip().lower()
+    if perception in {"ocr", "vision"}:
+        patch["perception"] = perception
     if payload.get("api_key") is not None:
         patch["api_key"] = str(payload.get("api_key") or "").strip()[:500]
     save_ai_config(patch)
@@ -442,6 +453,137 @@ def ai_vision_test() -> dict:
         decision["error"] = str(error)[:300]
     return {"ok": bool(vision["ok"] and decision["ok"]), "model": config["models"][0],
             "api_url": config["api_url"], "vision": vision, "decision": decision}
+
+
+def _local_model_write(state: dict) -> None:
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        LOCAL_MODEL_STATE.write_text(json.dumps(state, ensure_ascii=False),
+                                     encoding="utf-8")
+    except OSError:
+        pass
+
+
+def local_model_status() -> dict:
+    try:
+        data = json.loads(LOCAL_MODEL_STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    return {"model": LOCAL_MODEL_NAME, "installed": bool(data.get("installed")),
+            "running": bool(data.get("running")), "phase": data.get("phase", "idle"),
+            "detail": data.get("detail", ""), "log_tail": data.get("log_tail", "")}
+
+
+def _run_hidden(args, timeout=900):
+    flags = 0x08000000 if os.name == "nt" else 0
+    return subprocess.run(args, capture_output=True, text=True,
+                          timeout=timeout, creationflags=flags)
+
+
+def _install_ollama(state):
+    if shutil.which("ollama"):
+        return True
+    state.update(phase="install", detail="正在安装 Ollama…")
+    _local_model_write(state)
+    try:
+        result = _run_hidden(["winget", "install", "--id", "Ollama.Ollama", "-e",
+                              "--silent", "--accept-package-agreements",
+                              "--accept-source-agreements"], timeout=600)
+        if result.returncode == 0:
+            return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        installer = DATA_DIR / "OllamaSetup.exe"
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        urllib.request.urlretrieve("https://ollama.com/download/OllamaSetup.exe", installer)
+        result = _run_hidden([str(installer), "/S"], timeout=600)
+        return result.returncode == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _start_ollama(state):
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", 11434), timeout=1.0):
+            return True
+    except OSError:
+        pass
+    flags = 0x08000000 if os.name == "nt" else 0
+    try:
+        subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, creationflags=flags)
+    except OSError:
+        return False
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", 11434), timeout=1.0):
+                return True
+        except OSError:
+            time.sleep(1.0)
+    return False
+
+
+def start_local_model_install() -> dict:
+    status = local_model_status()
+    if status["phase"] in {"install", "pull"}:
+        return {"ok": True, **status}
+    with LOCAL_MODEL_LOCK:
+        state = {"model": LOCAL_MODEL_NAME, "installed": status["installed"],
+                 "running": True, "phase": "install", "detail": "准备安装…",
+                 "log_tail": "", "updated": time.time()}
+        _local_model_write(state)
+
+    def run():
+        lines = []
+
+        def note(detail):
+            state["detail"] = detail
+            state["updated"] = time.time()
+            state["log_tail"] = "\n".join(lines[-12:])
+            _local_model_write(state)
+
+        try:
+            if not _install_ollama(state):
+                state.update(running=False, phase="error",
+                             detail="Ollama 安装失败，请手动安装后重试")
+                _local_model_write(state)
+                return
+            note("Ollama 已安装，启动服务…")
+            if not _start_ollama(state):
+                state.update(running=False, phase="error", detail="Ollama 服务启动失败")
+                _local_model_write(state)
+                return
+            note(f"开始下载模型 {LOCAL_MODEL_NAME}（约 5GB）…")
+            state["phase"] = "pull"
+            _local_model_write(state)
+            flags = 0x08000000 if os.name == "nt" else 0
+            proc = subprocess.Popen(["ollama", "pull", LOCAL_MODEL_NAME],
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, encoding="utf-8", errors="replace",
+                                    creationflags=flags)
+            for line in proc.stdout or []:
+                line = line.strip()
+                if line:
+                    lines.append(line)
+                    note(line[:200])
+            if proc.wait() != 0:
+                state.update(running=False, phase="error", detail="模型下载失败")
+                _local_model_write(state)
+                return
+            save_ai_config({"api_url": LOCAL_MODEL_URL, "api_key": "ollama",
+                            "models": [LOCAL_MODEL_NAME]})
+            state.update(running=False, phase="done", installed=True,
+                         detail=f"已就绪：{LOCAL_MODEL_URL} · {LOCAL_MODEL_NAME}")
+            _local_model_write(state)
+        except Exception as error:  # noqa: BLE001
+            state.update(running=False, phase="error", detail=str(error)[:300])
+            _local_model_write(state)
+
+    threading.Thread(target=run, name="local-vlm-install", daemon=True).start()
+    return {"ok": True, "started": True, **local_model_status()}
 
 
 def operator_status() -> dict:
@@ -1582,6 +1724,7 @@ class RunnerManager:
                     "WOWS_AI_ENABLE": "1",
                     "WOWS_AI_PORT": str(AI_DEFAULT_PORT),
                     "WOWS_AI_TOKEN": secrets.token_hex(16),
+                    "WOWS_AI_PERCEPTION": ai_config["perception"],
                     "WOWS_AI_OBSERVE": "1" if ai_config["observe"] else "0",
                     "WOWS_AI_OPERATE": "1" if ai_config["operate"] else "0",
                     "WOWS_AI_API_URL": ai_config["api_url"],
@@ -2162,6 +2305,12 @@ class ControlHandler(SimpleHTTPRequestHandler):
                 return
             if path == "/api/ai/check":
                 self._json(ai_check_connectivity())
+                return
+            if path == "/api/ai/local-model/install":
+                self._json(start_local_model_install())
+                return
+            if path == "/api/ai/local-model/status":
+                self._json(local_model_status())
                 return
             if path == "/api/ai/vision-test":
                 self._json(ai_vision_test())

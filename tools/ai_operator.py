@@ -227,7 +227,7 @@ class SashMemory:
         return {"episodes": episodes, "recent": recent}
 
 
-def system_prompt(skill, game_prompt, tools, think):
+def system_prompt(skill, game_prompt, tools, think, perception="ocr"):
     lines = [skill, "", game_prompt, "", "## 本机工具（每次只调用一个）"]
     for tool in tools:
         lines.append(f"- {tool['name']}: {tool.get('description', '')} "
@@ -260,6 +260,9 @@ def main():
     api_url = str(config.get("api_url", "")).strip()
     api_key = str(config.get("api_key", "")).strip()
     models = [str(item) for item in (config.get("models") or []) if str(item).strip()]
+    perception = str(config.get("perception") or "ocr").strip().lower()
+    if perception not in {"ocr", "vision"}:
+        perception = "ocr"
     if not api_url or not models:
         log("缺少接口地址或模型名称，退出")
         return 1
@@ -292,23 +295,27 @@ def main():
                 continue
             image_b64 = None
             try:
-                shot, _ = bridge("GET", "/screenshot?view=full&max_width=1280")
+                width = 1600 if perception == "vision" else 1280
+                shot, _ = bridge("GET", f"/screenshot?view=full&max_width={width}")
                 image_b64 = base64.b64encode(shot).decode("ascii")
             except Exception:
                 pass
             memory.maybe_new_round(state)
             think = memory.should_think(state, last_error)
+            state_key = "state_ocr_optional" if perception == "vision" else "state"
             user_content = [{"type": "text", "text": json.dumps({
                 "memory": memory.context(),
-                "state": state,
+                state_key: state,
                 "last_error": last_error,
+                "perception": perception,
                 "mode": "think" if think else "act",
             }, ensure_ascii=False)}]
             if image_b64:
                 user_content.append({"type": "image_url", "image_url": {
                     "url": f"data:image/jpeg;base64,{image_b64}"}})
             messages = [
-                {"role": "system", "content": system_prompt(skill, game_prompt, tools, think)},
+                {"role": "system", "content": system_prompt(skill, game_prompt,
+                                                              tools, think, perception)},
                 {"role": "user", "content": user_content},
             ]
             try:

@@ -11,7 +11,7 @@
     <link rel="icon" href="/favicon.ico?v=20261105_1" sizes="any" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261105_1" />
     <link rel="manifest" href="/manifest.webmanifest?v=20261105_1" />
-    <link rel="stylesheet" href="/styles.css?v=20261208_exit" />
+    <link rel="stylesheet" href="/styles.css?v=20261209_vlm" />
     <link rel="stylesheet" href="/custom_ship.css?v=20260927_2" />
     <link rel="stylesheet" href="/themes/base.css?v=20261101_1" />
     <script>
@@ -66,10 +66,14 @@
                 <label>AI 接口地址<input type="url" id="aiApiUrl" placeholder="http://127.0.0.1:8080/v1" autocomplete="off" /></label>
                 <label>API Key<input type="password" id="aiApiKey" placeholder="留空则保留已保存的 Key" autocomplete="new-password" /></label>
                 <label>模型名称<input type="text" id="aiModels" placeholder="填写一个模型名称，例如 glm-4v" autocomplete="off" /></label>
+                <label>感知方式<select id="aiPerception"><option value="ocr">OCR（快，需可读）</option><option value="vision">视觉模型（看截图）</option></select></label>
               </div>
               <div class="ai-actions"><button type="button" class="update-check" id="aiCheck">检查连通性</button><button type="button" class="update-check" id="aiVisionTest">视觉测试</button></div>
               <p class="update-note" id="aiCheckResult">尚未检查</p>
               <pre class="ai-operator-log" id="aiVisionResult" hidden></pre>
+              <div class="ai-actions"><button type="button" class="update-check" id="aiInstallLocal">一键安装本地视觉模型（约 5GB）</button></div>
+              <p class="update-note" id="aiLocalStatus">本地视觉模型：未安装</p>
+              <pre class="ai-operator-log" id="aiLocalLog" hidden></pre>
               <p class="update-note" id="aiNote">默认关闭；开启「AI 操作」会自动启动内置 AI。</p>
               <p class="update-note" id="aiOperator">内置 AI：未运行</p>
               <pre class="ai-operator-log" id="aiOperatorLog" hidden></pre>

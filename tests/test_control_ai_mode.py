@@ -246,3 +246,43 @@ def test_connectivity_falls_back_to_chat_when_models_is_missing(monkeypatch, tmp
         assert result["configured_models"] == ["custom-model"]
     finally:
         server.shutdown()
+
+
+def test_perception_setting_is_persisted(monkeypatch, tmp_path):
+    monkeypatch.setattr(control_server, "AI_CONFIG_PATH", tmp_path / "ai_config.json")
+    result = control_server.ai_update_config({
+        "api_url": "http://127.0.0.1:11434/v1", "models": "qwen2.5vl:7b",
+        "perception": "vision"})
+    assert result["configured"]["perception"] == "vision"
+    assert control_server.load_ai_config()["perception"] == "vision"
+
+
+def test_local_model_installer_updates_config(monkeypatch, tmp_path):
+    import time as time_module
+
+    monkeypatch.setattr(control_server, "AI_CONFIG_PATH", tmp_path / "ai_config.json")
+    monkeypatch.setattr(control_server, "LOCAL_MODEL_STATE", tmp_path / "local.json")
+    saved = {}
+
+    class FakeProc:
+        stdout = ["pulling manifest", "success"]
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(control_server, "_install_ollama", lambda state: True)
+    monkeypatch.setattr(control_server, "_start_ollama", lambda state: True)
+    monkeypatch.setattr(control_server.subprocess, "Popen",
+                        lambda *args, **kwargs: FakeProc())
+    monkeypatch.setattr(control_server, "save_ai_config",
+                        lambda patch: saved.update(patch))
+
+    started = control_server.start_local_model_install()
+    assert started["ok"] is True
+    deadline = time_module.time() + 3
+    while time_module.time() < deadline and control_server.local_model_status()["phase"] != "done":
+        time_module.sleep(0.05)
+    status = control_server.local_model_status()
+    assert status["phase"] == "done" and status["installed"] is True
+    assert saved["models"] == [control_server.LOCAL_MODEL_NAME]
+    assert saved["api_url"] == control_server.LOCAL_MODEL_URL
