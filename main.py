@@ -3851,11 +3851,21 @@ def configure_opening_autopilot(
             # click. The lower-left “自动驾驶开启” text is the only success
             # evidence (the old green-pixel mask also matched the ship
             # silhouette and reported success with no route).
-            time.sleep(0.9)
-            confirmation_frame = bot.vision.grab(bot.hwnd, allow_stale=True)
+            # The game can take a moment to draw the route and flip the HUD
+            # hint. Sample for ~2.5 s before declaring the click unconfirmed;
+            # a single 0.9 s read was why most opening attempts "failed" and
+            # burned all six clicks.
             confirmed = autopilot_reader is None or backend is None
+            confirmation_frame = None
             if not confirmed:
-                confirmed = bool(autopilot_reader(confirmation_frame, backend))
+                # Cumulative waits of 0.9 / 1.7 / 2.5 s.
+                for _delay in (0.9, 0.8, 0.8):
+                    time.sleep(_delay)
+                    confirmation_frame = bot.vision.grab(
+                        bot.hwnd, allow_stale=True)
+                    if autopilot_reader(confirmation_frame, backend):
+                        confirmed = True
+                        break
             if not confirmed:
                 prefer_message_click = True
                 setattr(bot, "_tactical_map_prefer_message_click", True)

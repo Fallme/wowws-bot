@@ -186,3 +186,49 @@ def test_status_keeps_temporary_pause_reported_by_runner(tmp_path):
         manager.run_id = "r1"
         status = manager.status()
     assert status["paused_by_user"] is True
+
+
+def test_stopped_runner_clears_stale_pause_flags(tmp_path):
+    import json
+    store = empty_control_store()
+    store.get_run.return_value = None
+    manager = RunnerManager(store)
+    state_path = tmp_path / "state.json"
+    state_path.write_text(json.dumps({
+        "run_id": "r1", "state": "paused", "paused_by_user": True,
+        "manual_intervention_active": True, "manual_intervention_latched": True,
+        "movement_mode": "manual_pause",
+    }), encoding="utf-8")
+    with (
+        patch("control_server.STATE_PATH", state_path),
+        patch("control_server.PAUSE_PATH", tmp_path / "pause.request"),
+        patch("control_server.STOP_PATH", tmp_path / "stop.request"),
+        patch("control_server.RUNNER_PID_PATH", tmp_path / "runner.pid"),
+        patch("control_server.LOG_PATH", tmp_path / "runtime.log"),
+    ):
+        status = manager.status()
+    assert status["paused_by_user"] is False
+    assert status["manual_intervention_latched"] is False
+
+
+def test_orphan_runner_is_adopted_after_panel_restart(tmp_path):
+    import json
+    store = empty_control_store()
+    store.get_run.return_value = None
+    manager = RunnerManager(store)
+    state_path = tmp_path / "state.json"
+    pid_path = tmp_path / "runner.pid"
+    state_path.write_text(json.dumps({"run_id": "r9", "state": "paused"}),
+                          encoding="utf-8")
+    pid_path.write_text("424242", encoding="utf-8")
+    with (
+        patch("control_server.STATE_PATH", state_path),
+        patch("control_server.RUNNER_PID_PATH", pid_path),
+        patch("control_server.PAUSE_PATH", tmp_path / "pause.request"),
+        patch("control_server.STOP_PATH", tmp_path / "stop.request"),
+        patch("control_server.LOG_PATH", tmp_path / "runtime.log"),
+        patch.object(RunnerManager, "_pid_alive", staticmethod(lambda pid: True)),
+    ):
+        status = manager.status()
+    assert status["running"] is True
+    assert manager.run_id == "r9"

@@ -46,6 +46,7 @@ STATE_PATH = DATA_DIR / "runtime_state.json"
 STOP_PATH = DATA_DIR / "stop.request"
 PAUSE_PATH = DATA_DIR / "pause.request"
 RESUME_PATH = DATA_DIR / "resume.request"
+RUNNER_PID_PATH = DATA_DIR / "runner.pid"
 LOG_PATH = DATA_DIR / "runtime.log"
 CUSTOM_SHIP_PATH = DATA_DIR / "custom_ship.json"
 CUSTOM_SHIP_PRESETS_PATH = DATA_DIR / "custom_ship_presets.json"
@@ -1692,9 +1693,85 @@ class RunnerManager:
         self.log_stream = None
         self.lock = threading.Lock()
 
+    @staticmethod
+    def _pid_alive(pid):
+        try:
+            import win32api, win32con, win32process
+            handle = win32api.OpenProcess(
+                win32con.PROCESS_QUERY_INFORMATION, False, int(pid))
+            try:
+                code = win32process.GetExitCodeProcess(handle)
+            finally:
+                win32api.CloseHandle(handle)
+            return code == 259  # STILL_ACTIVE
+        except Exception:
+            return False
+
+    def _adopt_orphan(self):
+        """Reattach to a runner left running by a panel restart."""
+        try:
+            pid = int(RUNNER_PID_PATH.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return
+        if not self._pid_alive(pid):
+            RUNNER_PID_PATH.unlink(missing_ok=True)
+            return
+        state = self._read_runtime_state()
+        run_id = str(state.get("run_id") or "").strip()
+        if not run_id:
+            RUNNER_PID_PATH.unlink(missing_ok=True)
+            return
+        # A real handle is needed for wait()/signals; bind a lightweight
+        # process object that targets the adopted PID instead.
+        class _Adopted:
+            def __init__(self, pid):
+                self.pid = int(pid)
+                self.returncode = None
+
+            def poll(self):
+                return None if RunnerManager._pid_alive(self.pid) else 0
+
+            def wait(self, timeout=None):
+                import time as _time
+                deadline = _time.monotonic() + (timeout or 0)
+                while RunnerManager._pid_alive(self.pid):
+                    if timeout is not None and _time.monotonic() > deadline:
+                        raise subprocess.TimeoutExpired(self.pid, timeout)
+                    _time.sleep(0.1)
+                self.returncode = 0
+                return 0
+
+            def send_signal(self, _sig):
+                try:
+                    import os as _os
+                    _os.kill(self.pid, signal.SIGTERM)
+                except OSError:
+                    pass
+
+            def terminate(self):
+                try:
+                    import os as _os
+                    _os.kill(self.pid, signal.SIGTERM)
+                except OSError:
+                    pass
+
+            def kill(self):
+                try:
+                    import os as _os
+                    _os.kill(self.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        self.process = _Adopted(pid)
+        self.run_id = run_id
+        logger.info("控制台重启：已接管仍在运行的任务 %s (pid=%s)", run_id, pid)
+
     def _reconcile(self):
         if self.process is not None and self.process.poll() is None:
             return
+        if self.process is None:
+            self._adopt_orphan()
+            if self.process is not None:
+                return
         runtime_state = self._read_runtime_state()
         if self.process is None:
             # The panel may have restarted after the worker wrote its final
@@ -1723,6 +1800,7 @@ class RunnerManager:
             if status == "failed" and not error:
                 error = f"运行进程异常退出（退出码 {self.process.returncode}），详见归档日志"
             self.store.finish_run(self.run_id, status, error=error)
+        RUNNER_PID_PATH.unlink(missing_ok=True)
         if self.log_stream:
             self.log_stream.close()
         if status == "failed" and self.run_id and LOG_PATH.exists():
@@ -1980,6 +2058,10 @@ class RunnerManager:
                 self.log_stream = None
                 raise
             self.run_id = run_id
+            try:
+                RUNNER_PID_PATH.write_text(str(self.process.pid), encoding="utf-8")
+            except OSError:
+                logger.debug("写入 runner PID 文件失败", exc_info=True)
             remember_launch_client(launcher_client)
             if resume_row:
                 self.store.reopen_run(run_id, resume_config)
@@ -2139,11 +2221,20 @@ class RunnerManager:
         # flag with False, so the console kept showing 暂停 while the bot was
         # already paused and Continue was never offered.
         state["paused_by_user"] = bool(
-            web_paused or state.get("paused_by_user")
-            or state.get("manual_intervention_active")
-            or state.get("manual_intervention_latched")
-            or state.get("movement_mode") == "manual_pause"
+            running and (
+                web_paused or state.get("paused_by_user")
+                or state.get("manual_intervention_active")
+                or state.get("manual_intervention_latched")
+                or state.get("movement_mode") == "manual_pause"
+            )
         )
+        if not running:
+            # No live worker: a stale pause left in the state file must not
+            # keep the console showing 继续 with a disabled Stop button.
+            state["manual_intervention_active"] = False
+            state["manual_intervention_latched"] = False
+            if state.get("movement_mode") == "manual_pause":
+                state["movement_mode"] = "idle"
         if web_paused:
             state["manual_intervention_latched"] = True
             state["movement_mode"] = "manual_pause"
