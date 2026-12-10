@@ -1053,6 +1053,27 @@ def run_flag(payload, key):
     return value
 
 
+WINDOW_MODES = frozenset({"original", "max", "fixed1080"})
+
+
+def resolve_window_mode(payload):
+    """Read the console's game-window policy, keeping the old boolean form."""
+    mode = str(payload.get("window_mode", "") or "").strip().lower()
+    if not mode:
+        mode = "max" if run_flag(payload, "maximize_window") else "original"
+    if mode not in WINDOW_MODES:
+        raise ValueError("未知的游戏窗口模式")
+    return mode
+
+
+def window_mode_env(mode):
+    """Translate the console policy into the worker's window environment."""
+    return {
+        "WOWS_MAXIMIZE_WINDOW": "1" if mode == "max" else "0",
+        "WOWS_WINDOW_SIZE": "1920x1080" if mode == "fixed1080" else "",
+    }
+
+
 def validate_custom_ship(payload, *, allow_empty_name=False):
     name = str(payload.get("custom_ship_name", "")).strip()
     if (
@@ -1949,7 +1970,7 @@ class RunnerManager:
                 payload.get("launcher_client", last_launch_client())
             )
             close_game_when_done = run_flag(payload, "close_game_when_done")
-            maximize_window = run_flag(payload, "maximize_window")
+            window_mode = resolve_window_mode(payload)
             ships = load_ships()
             custom_ship_name = ""
             custom_secondary_range = 0.0
@@ -1989,6 +2010,7 @@ class RunnerManager:
                 "launcher_client": launcher_client,
                 "close_game_when_done": close_game_when_done,
                 "shutdown_when_done": shutdown_when_done,
+                "window_mode": window_mode,
             }
             if ship == CUSTOM_SHIP_KEY:
                 resume_config.update({
@@ -2017,7 +2039,7 @@ class RunnerManager:
                     "WOWS_MAX_ROUNDS": str(int(limit_value)) if limit_type == "rounds" else "0",
                     "WOWS_DURATION_MINUTES": str(limit_value) if limit_type == "duration" else "0",
                     "WOWS_QUICK_BATTLE": "1" if quick_battle else "0",
-                    "WOWS_MAXIMIZE_WINDOW": "1" if maximize_window else "0",
+                    **window_mode_env(window_mode),
                     "WOWS_INITIAL_COMPLETED_ROUNDS": str(int(resume_row["completed_rounds"])) if resume_row else "0",
                     "WOWS_INITIAL_ELAPSED_SECONDS": str(float(resume_row["duration_seconds"])) if resume_row else "0",
                     "WOWS_RESUME_EXISTING": "1" if resume_row else "0",

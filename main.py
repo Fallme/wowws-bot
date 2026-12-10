@@ -42,8 +42,10 @@ from core.window import (
     activate_window,
     center_game_cursor,
     configured_game_process_names,
+    configured_game_window_size,
     ensure_game_window_foreground,
     find_game_window,
+    fit_game_window,
     get_client_rect,
     is_game_window,
     is_usable_game_window,
@@ -569,6 +571,15 @@ def wait_for_game_window(timeout: float = 60.0, poll_interval: float = 1.0, shou
     return None
 
 
+def keep_game_window_size(hwnd) -> bool:
+    """Apply the run's fixed client size; False when none was requested."""
+    size = configured_game_window_size()
+    if size is None:
+        return False
+    fit_game_window(int(hwnd or 0), size)
+    return True
+
+
 def refresh_game_window(bot: BattleBot, *, maximize: bool = True) -> bool:
     """Reacquire a recreated game window without sending any game input."""
     if operation_paused(bot):
@@ -583,7 +594,7 @@ def refresh_game_window(bot: BattleBot, *, maximize: bool = True) -> bool:
         return False
     hwnd, title, _rect = windows[0]
     if is_game_window(current) and int(hwnd) == current:
-        if maximize and not is_usable_game_window(current):
+        if not keep_game_window_size(current) and maximize and not is_usable_game_window(current):
             maximize_game_window(current, force=os.environ.get("WOWS_MAXIMIZE_WINDOW", "0") == "1")
         return True
     if is_game_window(current) and int(hwnd) != current:
@@ -602,7 +613,7 @@ def refresh_game_window(bot: BattleBot, *, maximize: bool = True) -> bool:
         if intervention is not None:
             intervention.hwnd = int(hwnd)
             intervention.reset()
-    if maximize:
+    if not keep_game_window_size(hwnd) and maximize:
         maximize_game_window(hwnd, force=os.environ.get("WOWS_MAXIMIZE_WINDOW", "0") == "1")
     logger.info("已重新找到并绑定游戏窗口: %s (hwnd=%s)", title, hwnd)
     return True
@@ -810,7 +821,7 @@ def restore_game_foreground_after_pause(bot: BattleBot, source: str) -> bool:
         # Resume should restore the requested window mode, but only for a
         # window that is actually smaller than its monitor: maximizing an
         # already borderless/maximized client toggles decorations and flashes.
-        if os.environ.get("WOWS_MAXIMIZE_WINDOW", "0") == "1":
+        if not keep_game_window_size(int(getattr(bot, "hwnd", 0) or 0)) and os.environ.get("WOWS_MAXIMIZE_WINDOW", "0") == "1":
             maximize_game_window(int(getattr(bot, "hwnd", 0) or 0), force=True)
         logger.info("[SYSTEM] 游戏前台已恢复，下一步重新识别当前场景")
         return True
@@ -5056,14 +5067,24 @@ def run():
     if not startup_resume_gate:
         bot.stop(release_input=False)
         return 0
-    reporter.update("starting", "已找到游戏窗口，正在默认最大化")
+    fixed_window_size = configured_game_window_size()
+    reporter.update(
+        "starting",
+        f"已找到游戏窗口，正在固定 {fixed_window_size[0]}×{fixed_window_size[1]}"
+        if fixed_window_size else "已找到游戏窗口，正在默认最大化",
+    )
     if ensure_bound_game_foreground(bot):
-        logger.info("已在启动时最大化游戏窗口；后续切换不再改动窗口位置")
+        if fixed_window_size:
+            fit_game_window(bot.hwnd, fixed_window_size)
+            logger.info("已在启动时把游戏窗口固定为 %sx%s；后续切换不再改动窗口尺寸",
+                        fixed_window_size[0], fixed_window_size[1])
+        else:
+            logger.info("已在启动时最大化游戏窗口；后续切换不再改动窗口位置")
         # Entering the game starts with the cursor parked in the middle so no
         # map tooltip or edge control is left hovering over the HUD.
         center_game_cursor(bot.hwnd)
     else:
-        logger.info("暂停或窗口暂不可用，未切换/最大化游戏窗口")
+        logger.info("暂停或窗口暂不可用，未切换/调整游戏窗口")
     # Steam may expose the game window before login and port loading finish.
     reporter.update("entering_game", "正在识别当前游戏场景" if limits.resuming else "游戏已启动，正在等待港口界面")
     screen_timeout = float(os.environ.get("WOWS_GAME_SCREEN_TIMEOUT", "300"))

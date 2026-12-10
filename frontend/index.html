@@ -186,11 +186,12 @@
           <div class="section-title live-section-title">
             <h2>当前状态<span class="stage-title" id="movementMode">等待任务</span></h2>
             <p class="stage-reason" id="movementReason">配置预设后即可开始</p>
-            <div class="window-mode-switch" title="下次任务生效：保持最大会最大化游戏窗口；保持原设不改变你当前的窗口模式与大小">
+            <div class="window-mode-switch" title="下次任务生效：保持最大会最大化游戏窗口；1920×1080 每次启动把客户区固定为该尺寸；保持原设不改变你当前的窗口模式与大小">
               <span class="window-mode-label">游戏窗口</span>
               <div class="ocr-device-switch" role="group" aria-label="游戏窗口模式，下次任务生效">
                 <button type="button" data-window-mode="original" aria-pressed="true">保持原设</button>
                 <button type="button" data-window-mode="max" aria-pressed="false">保持最大</button>
+                <button type="button" data-window-mode="fixed1080" aria-pressed="false">1920×1080</button>
               </div>
             </div>
             <div class="ocr-toolbar" title="切换在下次任务生效；显卡组件自动安装，失败回退 CPU">

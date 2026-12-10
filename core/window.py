@@ -375,6 +375,14 @@ def activate_window(hwnd):
         return False
 
 
+def _is_maximized(hwnd) -> bool:
+    """``win32gui.IsZoomed`` is absent from some pywin32 builds; user32 has it."""
+    try:
+        return bool(ctypes.windll.user32.IsZoomed(int(hwnd)))
+    except Exception:
+        return False
+
+
 def _window_fills_monitor(hwnd) -> bool:
     """True when the client already covers its monitor (borderless/maxed).
 
@@ -393,7 +401,91 @@ def _window_fills_monitor(hwnd) -> bool:
             and client["right"] >= right - 2 and client["bottom"] >= bottom - 2
         )
     except Exception:
-        return win32gui.IsZoomed(int(hwnd))
+        return _is_maximized(hwnd)
+
+
+GAME_WINDOW_SIZE_ENV = "WOWS_WINDOW_SIZE"
+_WINDOW_SIZE_PATTERN = re.compile(r"^(\d{3,5})\s*[xX×*]\s*(\d{3,5})$")
+
+
+def configured_game_window_size():
+    """Return the fixed client size requested for this run, if any.
+
+    ``WOWS_WINDOW_SIZE=1920x1080`` keeps the game at one physical client size
+    for every round: the HUD scale anchors and the click map then stay valid
+    between launches instead of following whatever size the user left behind.
+    """
+    raw = os.environ.get(GAME_WINDOW_SIZE_ENV, "").strip()
+    match = _WINDOW_SIZE_PATTERN.match(raw)
+    if match is None:
+        return None
+    width, height = int(match.group(1)), int(match.group(2))
+    if not (MIN_GAME_SURFACE_WIDTH <= width <= 7680
+            and MIN_GAME_SURFACE_HEIGHT <= height <= 4320):
+        return None
+    return width, height
+
+
+def fit_game_window(hwnd, size=None) -> bool:
+    """Resize the game's client area to one size and keep it there.
+
+    The requested rectangle is the client area, not the outer window: a
+    bordered window keeps its title bar/frame, so the outer size grows by the
+    measured frame difference.  The result is verified against a fresh client
+    rect; exclusive fullscreen ignores SetWindowPos and reports False instead
+    of pretending the size took effect.
+    """
+    if _interaction_paused():
+        logger.info("[USER] 暂停期间拒绝调整游戏窗口尺寸")
+        return False
+    target = tuple(size or configured_game_window_size() or ())
+    if len(target) != 2:
+        return False
+    if not hwnd or not win32gui.IsWindow(int(hwnd)):
+        return False
+    target_width, target_height = int(target[0]), int(target[1])
+    try:
+        if not win32gui.IsWindowVisible(int(hwnd)):
+            return False
+        if win32gui.IsIconic(int(hwnd)) or _is_maximized(int(hwnd)):
+            ctypes.windll.user32.ShowWindow(int(hwnd), win32con.SW_RESTORE)
+            time.sleep(0.18)
+        client = get_client_rect(int(hwnd))
+        if client["width"] == target_width and client["height"] == target_height:
+            return True
+        outer = get_window_rect(int(hwnd))
+        frame_width = outer["width"] - client["width"]
+        frame_height = outer["height"] - client["height"]
+        width, height = target_width + frame_width, target_height + frame_height
+        import win32api
+        monitor = win32api.MonitorFromWindow(
+            int(hwnd), win32con.MONITOR_DEFAULTTONEAREST)
+        info = win32api.GetMonitorInfo(monitor)
+        left, top, right, bottom = info["Monitor"]
+        x = left + max(0, (right - left - width) // 2)
+        y = top + max(0, (bottom - top - height) // 2)
+        win32gui.SetWindowPos(
+            int(hwnd), 0, int(x), int(y), int(width), int(height),
+            win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE,
+        )
+        time.sleep(0.2)
+        fitted = get_client_rect(int(hwnd))
+        matched = (fitted["width"] == target_width
+                   and fitted["height"] == target_height)
+        if matched:
+            logger.info("[操作] 游戏窗口已固定为 %sx%s（客户区）",
+                        target_width, target_height)
+        else:
+            logger.warning(
+                "游戏窗口尺寸调整未生效（当前 %sx%s，目标 %sx%s）；"
+                "全屏独占模式请在游戏内切换为窗口模式",
+                fitted["width"], fitted["height"], target_width, target_height,
+            )
+        return matched
+    except Exception:
+        logger.warning("游戏窗口尺寸调整失败；请在游戏内使用窗口模式",
+                       exc_info=True)
+        return False
 
 
 def maximize_game_window(hwnd, force: bool = False) -> bool:
@@ -408,7 +500,7 @@ def maximize_game_window(hwnd, force: bool = False) -> bool:
             # Never re-issue SW_MAXIMIZE to an already maximized or
             # borderless-fullscreen client: it toggles decorations and
             # flashes the whole screen.
-            if (not win32gui.IsZoomed(int(hwnd))
+            if (not _is_maximized(int(hwnd))
                     and not _window_fills_monitor(int(hwnd))):
                 ctypes.windll.user32.ShowWindow(int(hwnd), win32con.SW_MAXIMIZE)
                 time.sleep(0.18)

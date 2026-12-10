@@ -53,6 +53,15 @@ class CustomShipWebTests(unittest.TestCase):
         self.assertIn("state.terminating", javascript)
         self.assertIn(".delete-preset-button", stylesheet)
 
+    def test_window_mode_switch_offers_fixed_1080_client(self):
+        html = (self.ROOT / "index.html").read_text(encoding="utf-8")
+        javascript = (self.ROOT / "app.js").read_text(encoding="utf-8")
+
+        self.assertIn('data-window-mode="fixed1080"', html)
+        self.assertIn("1920×1080", html)
+        self.assertIn("wows_window_mode", javascript)
+        self.assertIn("window_mode:windowMode()", javascript)
+
     def test_live_layout_is_aligned_and_log_follow_respects_user_scroll(self):
         html = (self.ROOT / "index.html").read_text(encoding="utf-8")
         javascript = (self.ROOT / "app.js").read_text(encoding="utf-8")

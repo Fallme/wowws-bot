@@ -48,8 +48,8 @@ function renderConfig(){
 }
 function renderCalibration(){const c=state.calibration||{valid:false,reason:"启动时自动检查"};const card=$("#calibrationCard");card.classList.toggle("ready",Boolean(c.valid));$("#calibrationTitle").textContent=c.valid?"系统就绪":"启动时自动检查";$("#calibrationMessage").textContent=c.valid?c.reason:"画面、港口和输入均由系统确认";$("#startBtn").disabled=state.terminating;}
 function updateLimit(){const continuous=state.limitType==="continuous";const value=Math.max(1,Number($("#limitValue").value||1));$("#numberControl").classList.toggle("disabled",continuous);$("#limitValue").disabled=continuous;$("#minusBtn").disabled=continuous;$("#plusBtn").disabled=continuous;$("#limitUnit").textContent=state.limitType==="rounds"?"局":state.limitType==="duration"?"分钟":"";const quick=Boolean($("#quickBattle")?.checked);$("#limitHint").textContent=quick?(state.limitType==="rounds"?`快速完成 ${value} 局后停止；计局数，不统计收益或胜负`:"快速局计入计划进度，不统计收益或胜负"):continuous?"持续完整对局，直到手动安全停止":state.limitType==="rounds"?`完整结束 ${value} 局后返回港口并停止`:`达到 ${value} 分钟后完成当前局，再返回港口停止`;document.querySelectorAll(".limit-tab").forEach(button=>button.classList.toggle("active",button.dataset.limit===state.limitType));}
-function windowModeMaximize(){try{return (localStorage.getItem("wows_maximize_window")||"1")==="1";}catch(error){return true;}}
-async function startRun(){try{const value=state.limitType==="continuous"?0:Number($("#limitValue").value);const payload={ship:state.ship,mode:state.mode,launcher_client:state.launcher,limit_type:state.limitType,limit_value:value,quick_battle:Boolean($("#quickBattle")?.checked),maximize_window:windowModeMaximize(),close_game_when_done:Boolean($("#closeGameWhenDone")?.checked),shutdown_when_done:Boolean($("#shutdownWhenDone")?.checked)};if(state.ship==="custom"){const presets=Array.isArray(state.config.custom_ship_presets)?state.config.custom_ship_presets:[],preset=state.activePresetId?presets.find(item=>item.id===state.activePresetId):null,name=preset?preset.name:$("#customShipName").value.trim(),range=Number(preset?preset.secondary_range:$("#customSecondaryRange").value);if(state.activePresetId&&!preset)throw new Error("所选舰船预设已失效，请重新选择");if(!name)throw new Error("请输入与港口完全一致的舰船名称");if(!Number.isFinite(range)||range<1||range>30)throw new Error("副炮射程必须在 1.0 到 30.0 km 之间");if(preset)payload.custom_ship_preset_id=preset.id;else saveCustomShip();payload.custom_ship_name=name;payload.custom_secondary_range=range;}const result=await startRunRequest(payload);state.runId=result.run_id;state.startedAt=Date.now()/1000;toast("自动战斗已启动");await pollStatus();await loadDashboard();}catch(error){toast(error.message,true);}}
+function windowMode(){try{const saved=localStorage.getItem("wows_window_mode");if(saved==="original"||saved==="max"||saved==="fixed1080")return saved;return (localStorage.getItem("wows_maximize_window")||"1")==="1"?"max":"original";}catch(error){return "max";}}
+async function startRun(){try{const value=state.limitType==="continuous"?0:Number($("#limitValue").value);const payload={ship:state.ship,mode:state.mode,launcher_client:state.launcher,limit_type:state.limitType,limit_value:value,quick_battle:Boolean($("#quickBattle")?.checked),window_mode:windowMode(),maximize_window:windowMode()==="max",close_game_when_done:Boolean($("#closeGameWhenDone")?.checked),shutdown_when_done:Boolean($("#shutdownWhenDone")?.checked)};if(state.ship==="custom"){const presets=Array.isArray(state.config.custom_ship_presets)?state.config.custom_ship_presets:[],preset=state.activePresetId?presets.find(item=>item.id===state.activePresetId):null,name=preset?preset.name:$("#customShipName").value.trim(),range=Number(preset?preset.secondary_range:$("#customSecondaryRange").value);if(state.activePresetId&&!preset)throw new Error("所选舰船预设已失效，请重新选择");if(!name)throw new Error("请输入与港口完全一致的舰船名称");if(!Number.isFinite(range)||range<1||range>30)throw new Error("副炮射程必须在 1.0 到 30.0 km 之间");if(preset)payload.custom_ship_preset_id=preset.id;else saveCustomShip();payload.custom_ship_name=name;payload.custom_secondary_range=range;}const result=await startRunRequest(payload);state.runId=result.run_id;state.startedAt=Date.now()/1000;toast("自动战斗已启动");await pollStatus();await loadDashboard();}catch(error){toast(error.message,true);}}
 async function stopRun(){try{const wasRunning=state.running,result=await api("/api/run/stop",{method:"POST",body:"{}"});if(!result.ok)throw new Error("当前没有可终止的任务");state.resumeCandidate=null;state.terminating=wasRunning;renderPrimaryAction();toast(wasRunning?"正在安全终止；结束后可开始新任务":"原任务已终止；现在可开始新任务");await pollStatus();await loadDashboard();}catch(error){toast(error.message,true);}}
 async function exitProject(){
  const button=$("#exitProject");
@@ -312,11 +312,13 @@ init().catch(error=>toast(error.message,true));
   const buttons=Array.from(document.querySelectorAll("[data-window-mode]"));
   if(!buttons.length)return;
   const apply=(value)=>{
-    const maximize=value==="max";
     buttons.forEach((button)=>button.setAttribute("aria-pressed",
-      String((button.dataset.windowMode==="max")===maximize)));
-    try{localStorage.setItem("wows_maximize_window",maximize?"1":"0");}catch(error){}
+      String(button.dataset.windowMode===value)));
+    try{
+      localStorage.setItem("wows_window_mode",value);
+      localStorage.setItem("wows_maximize_window",value==="max"?"1":"0");
+    }catch(error){}
   };
-  apply(windowModeMaximize()?"max":"original");
+  apply(windowMode());
   buttons.forEach((button)=>{button.onclick=()=>apply(button.dataset.windowMode);});
 })();
