@@ -152,3 +152,28 @@ def test_ai_operate_skips_the_deterministic_opening_autopilot():
         enable_opening_autopilot=lambda *_args, **_kwargs: None,
     )
     assert main.configure_opening_autopilot(bot) is False
+
+
+def test_ai_operate_skips_deterministic_analysis(monkeypatch):
+    import numpy as np
+    from types import SimpleNamespace
+    from core.ui import ScreenState
+    from bot import BattleBot
+
+    calls = []
+    bot = object.__new__(BattleBot)
+    bot.tick = 3
+    bot.hwnd = 1
+    bot._ai_fast_logged = False
+    bot.distance_reader = None
+    bot.vision = SimpleNamespace(
+        grab=lambda *_a, **_k: np.zeros((720, 1280, 3), np.uint8),
+        classify_screen=lambda _image: ScreenState.BATTLE,
+        read_health_fraction=lambda *_a, **_k: 0.8,
+    )
+    bot.ai = SimpleNamespace(
+        operate=True, tick=lambda _analysis, _now: calls.append(1) or True)
+    bot._finish_tick = lambda _analysis: None
+    bot.analyze = lambda: pytest.fail("deterministic analysis ran under AI control")
+    assert BattleBot.combat_tick(bot) == "ai"
+    assert calls == [1]

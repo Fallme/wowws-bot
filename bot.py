@@ -3010,8 +3010,69 @@ class BattleBot:
             nearest = candidates[0] if candidates else None
         return target_track, nearest, observation, evidence, stable_distance
 
+    def _ai_fast_analysis(self):
+        """Cheap frame + safety checks while the AI owns state analysis.
+
+        The model reads the screenshot itself; running the full deterministic
+        OCR (viewport labels, target distance, minimap contacts, consumables)
+        every tick would duplicate that work and can issue no commands anyway.
+        Returns None whenever the normal path must decide (not a battle frame,
+        or HP reached zero).
+        """
+        try:
+            image = self.vision.grab(self.hwnd, allow_stale=True)
+        except Exception:
+            return None
+        try:
+            state = self.vision.classify_screen(image)
+        except Exception:
+            state = ScreenState.UNKNOWN
+        if state != ScreenState.BATTLE:
+            return None
+        health = getattr(self, "_ai_health", 1.0)
+        recognized = bool(getattr(self, "_ai_health_recognized", False))
+        if self.tick % 3 == 0:
+            reader = getattr(self.vision, "read_health_fraction", None)
+            if callable(reader):
+                try:
+                    value = reader(
+                        image,
+                        getattr(getattr(self, "distance_reader", None), "backend", None),
+                    )
+                except Exception:
+                    value = None
+                if value is not None:
+                    health, recognized = float(value), True
+                    self._ai_health = float(value)
+                    self._ai_health_recognized = True
+        if recognized and health <= 0.0:
+            return None
+        height, width = image.shape[:2]
+        analysis = BattleAnalysis(image=image, width=width, height=height)
+        analysis.in_battle = True
+        analysis.health = health
+        analysis.health_recognized = recognized
+        analysis.frame_observed_at = time.monotonic()
+        if not getattr(self, "_ai_fast_logged", False):
+            self._ai_fast_logged = True
+            logger.info(
+                "[AI] AI 接管：状态由模型分析，跳过确定性 OCR 驾驶分析"
+                "（仅保留画面分类与低频血量安全检查）"
+            )
+        return analysis
+
     @perf.timed("战斗帧", slow_ms=700)
     def combat_tick(self):
+        ai = getattr(self, "ai", None)
+        if ai is not None and getattr(ai, "operate", False):
+            fast = self._ai_fast_analysis()
+            if fast is not None:
+                self.last_analysis = fast
+                self._unknown_since = None
+                now = time.monotonic()
+                if ai.tick(fast, now):
+                    self._finish_tick(fast)
+                    return "ai"
         analysis = self.analyze()
         self.last_analysis = analysis
         if analysis.health_recognized and analysis.health <= 0.0:
