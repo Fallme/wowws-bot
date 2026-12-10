@@ -45,7 +45,7 @@ class CustomShipWebTests(unittest.TestCase):
         self.assertNotIn('id="retryBtn"', html)
         self.assertNotIn('id="manualResumeBtn"', html)
         self.assertIn('state.paused?"继续":"暂停"', javascript)
-        self.assertIn('$("#startBtn").onclick=primaryAction', javascript)
+        self.assertIn('$("#startBtn").onclick=(event)=>{if(!event.detail)return;primaryAction();}', javascript)
         self.assertNotIn('$("#retryBtn")', javascript)
         self.assertNotIn('$("#manualResumeBtn")', javascript)
         self.assertIn("deleteCustomPreset", javascript)

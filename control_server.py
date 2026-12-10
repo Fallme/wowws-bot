@@ -198,13 +198,20 @@ def ai_set_modes(observe: bool, operate: bool) -> dict:
             logger.warning("AI 模式转发失败: %s", error)
     if os.environ.get("WOWS_AI_OPERATOR_DISABLE") != "1":
         try:
-            if config["operate"]:
+            if config["observe"] or config["operate"]:
+                # Observation also runs the operator so the console log shows
+                # one short analysis + suggested action per turn.
                 result = operator_start()
-                _ai_log_note("AI 操作已开启：操作员接管驾驶，确定性 OCR 驾驶停用")
-                logger.info("AI 操作已开启: %s", result.get("model", ""))
+                if config["operate"]:
+                    _ai_log_note("AI 操作已开启：操作员接管驾驶，确定性 OCR 驾驶停用")
+                else:
+                    _ai_log_note("AI 观察已开启：每轮输出简短分析与建议，不接管驾驶")
+                logger.info("AI 操作员启动: observe=%s operate=%s model=%s",
+                            config["observe"], config["operate"],
+                            result.get("model", ""))
             else:
                 operator_stop()
-                _ai_log_note("AI 操作已关闭：交回确定性驾驶")
+                _ai_log_note("AI 已关闭：交回确定性驾驶")
         except ValueError as error:
             logger.warning("内置 AI 启动失败: %s", error)
     return ai_status()

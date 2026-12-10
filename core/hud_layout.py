@@ -153,7 +153,9 @@ def reset_learned_regions():
     with _regions_lock:
         _regions_cache = {}
         _regions_misses.clear()
-    _save_regions()
+        exists = os.path.exists(str(_regions_file()))
+    if exists:
+        _save_regions()
 
 
 @dataclass(frozen=True)

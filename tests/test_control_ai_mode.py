@@ -463,3 +463,19 @@ def test_connectivity_reports_only_the_configured_model(monkeypatch, tmp_path):
         assert result["configured_models"] == ["cn:deepseek-v4.1-flash"]
     finally:
         server.shutdown()
+
+
+def test_observe_mode_also_starts_the_operator(monkeypatch, tmp_path):
+    monkeypatch.setattr(control_server, "AI_CONFIG_PATH", tmp_path / "ai_config.json")
+    monkeypatch.setattr(control_server, "_ai_session_file", lambda: {})
+    monkeypatch.delenv("WOWS_AI_OPERATOR_DISABLE", raising=False)
+    started, stopped = [], []
+    monkeypatch.setattr(control_server, "operator_start",
+                        lambda: started.append(1) or {"ok": True, "model": "m"})
+    monkeypatch.setattr(control_server, "operator_stop",
+                        lambda: stopped.append(1) or {"ok": True})
+
+    control_server.ai_set_modes(True, False)
+    assert started == [1] and stopped == []
+    control_server.ai_set_modes(False, False)
+    assert stopped == [1]
