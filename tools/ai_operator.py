@@ -467,6 +467,31 @@ def system_prompt(skill, game_prompt, tools, think, perception="ocr"):
     return "\n".join(lines)
 
 
+def bridge_log(text: str) -> None:
+    """Mirror a short line into the bot's runtime log (console)."""
+    try:
+        bridge("POST", "/log", {"text": text})
+    except Exception:
+        pass
+
+
+def _state_brief(state: dict) -> str:
+    parts = []
+    hp = state.get("health")
+    if hp is not None:
+        parts.append(f"HP {round(float(hp) * 100)}%")
+    speed = state.get("speed_knots")
+    if speed is not None:
+        parts.append(f"{round(float(speed), 1)}kt")
+    enemies = state.get("minimap_contacts")
+    if enemies is not None:
+        parts.append(f"敌舰 {len(enemies)}")
+    distance = state.get("minimap_distance_km")
+    if distance is not None:
+        parts.append(f"最近 {round(float(distance), 1)}km")
+    return " ".join(parts) or "状态读取中"
+
+
 def heartbeat_loop():
     while not STOP_PATH.exists():
         try:
@@ -527,12 +552,13 @@ def main():
                 continue
             image_b64 = None
             shot_bytes = None
-            try:
-                width = 1600 if perception == "vision" else 1280
-                shot_bytes, _ = bridge("GET", f"/screenshot?view=full&max_width={width}")
-                image_b64 = base64.b64encode(shot_bytes).decode("ascii")
-            except Exception:
-                pass
+            if perception == "vision":
+                try:
+                    shot_bytes, _ = bridge(
+                        "GET", "/screenshot?view=full&max_width=1600")
+                    image_b64 = base64.b64encode(shot_bytes).decode("ascii")
+                except Exception:
+                    pass
             last_state = state
             review = trainer.observe(state)
             if review:
@@ -578,18 +604,22 @@ def main():
             model_latency_ms = round((time.time() - t_chat) * 1000)
             tool, args, why, thought = parse_action(reply)
             memory.record(state, tool, args, why, thought)
-            if tool == "none":
+            operating = bool((state.get("ai") or {}).get("operate"))
+            brief = _state_brief(state)
+            suggestion = f"{tool} {json.dumps(args, ensure_ascii=False)}".strip()
+            if tool in {"none", "observe_state"} or not operating:
+                # Observation only: never dispatch, but surface a short
+                # analysis and the suggested action in the console log.
                 trainer.log_turn(state, shot_bytes,
                                  {"tool": tool, "args": args, "why": why},
                                  {}, thought, model_latency_ms, think)
-                log(f"{model} 观察等待：{why}" + (f" // {thought[:60]}" if thought else ""))
+                line = (f"观察({brief}) 建议: {suggestion} — {why}"
+                        if tool not in {"none", "observe_state"}
+                        else f"观察({brief}) 等待 — {why}")
+                bridge_log(line)
+                log(f"{model} {line}"
+                    + (f" [{thought[:60]}]" if thought else ""))
                 time.sleep(1.2)
-                continue
-            if tool == "observe_state":
-                trainer.log_turn(state, shot_bytes,
-                                 {"tool": tool, "args": args, "why": why},
-                                 {}, thought, model_latency_ms, think)
-                time.sleep(1.0)
                 continue
             result, _ = bridge("POST", f"/tools/{tool}", args)
             payload = json.loads(result or b"{}")
@@ -598,8 +628,10 @@ def main():
             trainer.log_turn(state, shot_bytes,
                              {"tool": tool, "args": args, "why": why},
                              payload, thought, model_latency_ms, think)
-            log(f"{model} -> {tool} {json.dumps(args, ensure_ascii=False)} "
-                f"{'OK' if ok else 'FAIL ' + last_error} // {why}"
+            status = "OK" if ok else "FAIL " + last_error
+            line = f"下发({brief}) {suggestion} → {status} — {why}"
+            bridge_log(line)
+            log(f"{model} {line}"
                 + (f" [{thought[:60]}]" if thought else ""))
             if tool == "stop":
                 break

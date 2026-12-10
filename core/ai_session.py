@@ -303,6 +303,8 @@ class AISession:
                 self._operate = False
                 self._fault = "AI 心跳超时，已停机"
                 self._release_inputs_locked()
+            logger.warning(
+                "[AI] AI 操作员心跳超时，已停机并交回确定性驾驶")
             return False
         if age > self.lease_seconds:
             with self._lock:
@@ -527,6 +529,12 @@ class AIBridgeHandler(BaseHTTPRequestHandler):
                 return
             if path == "/heartbeat":
                 self._json(200, {"ok": True, "ai": session.heartbeat(str(payload.get("client_id", "")))})
+                return
+            if path == "/log":
+                text = str(payload.get("text") or "").strip()[:300]
+                if text:
+                    logger.info("[AI] %s", text)
+                self._json(200, {"ok": True})
                 return
             if path.startswith("/tools/"):
                 name = path[len("/tools/"):]

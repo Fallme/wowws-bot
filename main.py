@@ -3297,6 +3297,10 @@ def configure_opening_autopilot(
     should_stop=None,
 ) -> bool:
     """Set and positively verify one native tactical-map waypoint."""
+    ai = getattr(bot, "ai", None)
+    if ai is not None and getattr(ai, "operate", False):
+        logger.info("[AI] AI 操作接管中；跳过 M 图原生航点设置")
+        return False
     toggle_map = getattr(bot.gamepad, "toggle_tactical_map", None)
     enable = getattr(bot, "enable_opening_autopilot", None)
     if toggle_map is None or enable is None or not hasattr(bot, "vision"):

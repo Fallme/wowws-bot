@@ -199,12 +199,23 @@ def ai_set_modes(observe: bool, operate: bool) -> dict:
     if os.environ.get("WOWS_AI_OPERATOR_DISABLE") != "1":
         try:
             if config["operate"]:
-                operator_start()
+                result = operator_start()
+                _ai_log_note("AI 操作已开启：操作员接管驾驶，确定性 OCR 驾驶停用")
+                logger.info("AI 操作已开启: %s", result.get("model", ""))
             else:
                 operator_stop()
+                _ai_log_note("AI 操作已关闭：交回确定性驾驶")
         except ValueError as error:
             logger.warning("内置 AI 启动失败: %s", error)
     return ai_status()
+
+
+def _ai_log_note(text: str) -> None:
+    """Mirror a console-side AI notice into the running bot's log."""
+    try:
+        _ai_request("POST", "/log", {"text": text})
+    except (OSError, RuntimeError, urllib.error.URLError):
+        logger.debug("AI 日志转发失败", exc_info=True)
 
 
 def ai_update_config(payload: dict) -> dict:

@@ -107,3 +107,17 @@ def test_mode_and_command_gate(monkeypatch, tmp_path):
         assert status == 200 and json.loads(body)["ok"] is True
     finally:
         session.stop()
+
+
+def test_operator_log_lines_are_mirrored(monkeypatch, tmp_path, caplog):
+    import logging
+    session = start_session(monkeypatch, tmp_path)
+    try:
+        with caplog.at_level(logging.INFO, logger="ai"):
+            status, _, body = request(
+                session, "/log", method="POST",
+                payload={"text": "观察(HP 50% 12.3kt) 建议: drive {...} — 前进"})
+        assert status == 200 and json.loads(body)["ok"] is True
+        assert any("建议" in record.getMessage() for record in caplog.records)
+    finally:
+        session.stop()

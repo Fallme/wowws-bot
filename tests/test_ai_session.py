@@ -139,3 +139,16 @@ def test_fire_only_ai_does_not_force_stop_the_ship(monkeypatch, tmp_path):
     session.tick(analysis, time.monotonic())
     assert gamepad.moves == []
     assert "fire" in gamepad.calls
+
+
+def test_ai_operate_skips_the_deterministic_opening_autopilot():
+    from types import SimpleNamespace
+    import main
+
+    bot = SimpleNamespace(
+        ai=SimpleNamespace(operate=True),
+        gamepad=SimpleNamespace(toggle_tactical_map=lambda: None),
+        vision=object(),
+        enable_opening_autopilot=lambda *_args, **_kwargs: None,
+    )
+    assert main.configure_opening_autopilot(bot) is False
