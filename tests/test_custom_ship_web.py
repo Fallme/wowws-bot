@@ -58,7 +58,9 @@ class CustomShipWebTests(unittest.TestCase):
         javascript = (self.ROOT / "app.js").read_text(encoding="utf-8")
 
         self.assertIn('data-window-mode="fixed1080"', html)
+        self.assertIn('data-window-mode="fixed720"', html)
         self.assertIn("1920×1080", html)
+        self.assertIn("1280×720", html)
         self.assertIn("wows_window_mode", javascript)
         self.assertIn("window_mode:windowMode()", javascript)
 

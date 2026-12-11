@@ -1053,7 +1053,8 @@ def run_flag(payload, key):
     return value
 
 
-WINDOW_MODES = frozenset({"original", "max", "fixed1080"})
+WINDOW_MODES = frozenset({"original", "max", "fixed1080", "fixed720"})
+FIXED_WINDOW_SIZES = {"fixed1080": "1920x1080", "fixed720": "1280x720"}
 
 
 def resolve_window_mode(payload):
@@ -1070,7 +1071,7 @@ def window_mode_env(mode):
     """Translate the console policy into the worker's window environment."""
     return {
         "WOWS_MAXIMIZE_WINDOW": "1" if mode == "max" else "0",
-        "WOWS_WINDOW_SIZE": "1920x1080" if mode == "fixed1080" else "",
+        "WOWS_WINDOW_SIZE": FIXED_WINDOW_SIZES.get(mode, ""),
     }
 
 

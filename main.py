@@ -44,6 +44,7 @@ from core.window import (
     configured_game_process_names,
     configured_game_window_size,
     ensure_game_window_foreground,
+    ensure_game_window_size,
     find_game_window,
     fit_game_window,
     get_client_rect,
@@ -5075,9 +5076,14 @@ def run():
     )
     if ensure_bound_game_foreground(bot):
         if fixed_window_size:
-            fit_game_window(bot.hwnd, fixed_window_size)
-            logger.info("已在启动时把游戏窗口固定为 %sx%s；后续切换不再改动窗口尺寸",
-                        fixed_window_size[0], fixed_window_size[1])
+            # The client applies its saved size while the login and port
+            # screens load, so repeat the request until it sticks.
+            if ensure_game_window_size(bot.hwnd, fixed_window_size, timeout=8.0):
+                logger.info("已在启动时把游戏窗口固定为 %sx%s；后续会持续复检",
+                            fixed_window_size[0], fixed_window_size[1])
+            else:
+                logger.warning("启动时未能固定游戏窗口为 %sx%s；运行中会继续重试",
+                               fixed_window_size[0], fixed_window_size[1])
         else:
             logger.info("已在启动时最大化游戏窗口；后续切换不再改动窗口位置")
         # Entering the game starts with the cursor parked in the middle so no

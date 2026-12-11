@@ -118,6 +118,8 @@ def test_window_mode_env_drives_the_worker_flags():
         "WOWS_MAXIMIZE_WINDOW": "1", "WOWS_WINDOW_SIZE": ""}
     assert control_server.window_mode_env("fixed1080") == {
         "WOWS_MAXIMIZE_WINDOW": "0", "WOWS_WINDOW_SIZE": "1920x1080"}
+    assert control_server.window_mode_env("fixed720") == {
+        "WOWS_MAXIMIZE_WINDOW": "0", "WOWS_WINDOW_SIZE": "1280x720"}
     assert control_server.window_mode_env("original") == {
         "WOWS_MAXIMIZE_WINDOW": "0", "WOWS_WINDOW_SIZE": ""}
 

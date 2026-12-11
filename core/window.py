@@ -475,17 +475,57 @@ def fit_game_window(hwnd, size=None) -> bool:
         if matched:
             logger.info("[操作] 游戏窗口已固定为 %sx%s（客户区）",
                         target_width, target_height)
+            _fit_warned.pop(int(hwnd), None)
         else:
-            logger.warning(
-                "游戏窗口尺寸调整未生效（当前 %sx%s，目标 %sx%s）；"
-                "全屏独占模式请在游戏内切换为窗口模式",
-                fitted["width"], fitted["height"], target_width, target_height,
-            )
+            _warn_fit_failure(int(hwnd), fitted, target_width, target_height)
         return matched
     except Exception:
         logger.warning("游戏窗口尺寸调整失败；请在游戏内使用窗口模式",
                        exc_info=True)
         return False
+
+
+_fit_warned = {}
+
+
+def _warn_fit_failure(hwnd, fitted, target_width, target_height):
+    """Warn at a low rate; a fullscreen client is the usual reason."""
+    now = time.monotonic()
+    stamp = _fit_warned.get(hwnd)
+    if stamp is not None and now - stamp < 30.0:
+        return
+    _fit_warned[hwnd] = now
+    if _window_fills_monitor(hwnd):
+        logger.warning(
+            "游戏窗口是全屏/无边框全屏，外部无法改成 %sx%s 客户区；"
+            "请在游戏设置里切换为「窗口化」后再运行",
+            target_width, target_height,
+        )
+    else:
+        logger.warning(
+            "游戏窗口尺寸调整未生效（当前 %sx%s，目标 %sx%s），将每 2.5 秒重试",
+            fitted["width"], fitted["height"], target_width, target_height,
+        )
+
+
+def ensure_game_window_size(hwnd, size=None, *, timeout: float = 6.0,
+                           interval: float = 0.4) -> bool:
+    """Keep retrying the resize while the client finishes loading.
+
+    The game applies its own saved window size while the login/port screens
+    load and can overwrite a single early SetWindowPos. Repeating the request
+    for a few seconds wins that race; the runtime also re-checks periodically.
+    """
+    target = size or configured_game_window_size()
+    if not target:
+        return False
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        if fit_game_window(hwnd, target):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(max(0.1, interval))
 
 
 def maximize_game_window(hwnd, force: bool = False) -> bool:
