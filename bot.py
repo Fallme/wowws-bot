@@ -31,7 +31,7 @@ from core.terrain import confirm_terrain, extend_template
 from core.torpedo_hud import TorpedoHud, confirm_torpedo_reload, detect_main_gun_selected, detect_torpedo_weapon, inspect_torpedo_hud
 from core.live_navigation_guard import read_helm_fix
 from core.window import (configured_game_window_size, fit_game_window,
-                         get_client_rect, physical_click)
+                         get_client_rect, is_fullscreen_window, physical_click)
 from core.minimap_geometry import confirm_capture_zones, merge_capture_zones
 from core.map_atlas import match_map as match_fixed_map
 from strategy.opening_waypoint import select_cap, stern_has_water
@@ -3062,8 +3062,14 @@ class BattleBot:
         self._window_size_checked_at = now
         try:
             hwnd = int(getattr(self, "hwnd", 0) or 0)
-            if hwnd:
-                fit_game_window(hwnd, size)
+            if not hwnd:
+                return
+            if is_fullscreen_window(hwnd):
+                if not getattr(self, "_fullscreen_kept_logged", False):
+                    self._fullscreen_kept_logged = True
+                    logger.info("[操作] 游戏全屏运行，保持全屏，不调整窗口尺寸")
+                return
+            fit_game_window(hwnd, size)
         except Exception:
             logger.debug("固定窗口尺寸复检失败", exc_info=True)
 

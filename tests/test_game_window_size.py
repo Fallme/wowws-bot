@@ -132,3 +132,55 @@ def test_window_mode_accepts_old_boolean_payload_and_rejects_junk():
     assert control_server.resolve_window_mode({}) == "original"
     with pytest.raises(ValueError):
         control_server.resolve_window_mode({"window_mode": "bogus"})
+
+
+def _monitor_filling(monkeypatch, window):
+    """Make the client cover its 2560x1600 monitor."""
+    monkeypatch.setattr(
+        window, "get_client_rect",
+        lambda hwnd: {"left": 0, "top": 0, "right": 2560, "bottom": 1600,
+                      "width": 2560, "height": 1600},
+    )
+    fake_api = types.SimpleNamespace(
+        MonitorFromWindow=lambda hwnd, flag: 1,
+        GetMonitorInfo=lambda monitor: {"Monitor": (0, 0, 2560, 1600)},
+    )
+    monkeypatch.setitem(sys.modules, "win32api", fake_api)
+
+
+def test_fullscreen_detection_needs_filling_and_no_caption(monkeypatch):
+    _monitor_filling(monkeypatch, window)
+    monkeypatch.setattr(window, "_is_maximized", lambda hwnd: False)
+    monkeypatch.setattr(window.win32gui, "GetWindowLong",
+                        lambda hwnd, index: 0)  # borderless: no caption
+    assert window.is_fullscreen_window(123) is True
+    # A captioned window that merely fills the monitor is maximized, not
+    # exclusive fullscreen; it is still reported as fullscreen (no resize).
+    monkeypatch.setattr(window.win32gui, "GetWindowLong",
+                        lambda hwnd, index: window.win32con.WS_CAPTION)
+    monkeypatch.setattr(window, "_is_maximized", lambda hwnd: True)
+    assert window.is_fullscreen_window(123) is True
+    monkeypatch.setattr(window, "_is_maximized", lambda hwnd: False)
+    assert window.is_fullscreen_window(123) is False
+
+
+def test_fixed_size_policy_leaves_a_fullscreen_client_alone(monkeypatch):
+    import main
+
+    monkeypatch.setenv("WOWS_WINDOW_SIZE", "1920x1080")
+    monkeypatch.setattr(main, "is_fullscreen_window", lambda hwnd: True)
+    monkeypatch.setattr(main, "fit_game_window",
+                        lambda *a, **k: pytest.fail("fullscreen client was resized"))
+    assert main.keep_game_window_size(123) is True
+
+
+def test_fixed_size_policy_resizes_a_windowed_client(monkeypatch):
+    import main
+
+    monkeypatch.setenv("WOWS_WINDOW_SIZE", "1920x1080")
+    monkeypatch.setattr(main, "is_fullscreen_window", lambda hwnd: False)
+    calls = []
+    monkeypatch.setattr(main, "fit_game_window",
+                        lambda hwnd, size=None: calls.append((hwnd, size)) or True)
+    assert main.keep_game_window_size(123) is True
+    assert calls == [(123, (1920, 1080))]

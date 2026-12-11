@@ -375,6 +375,29 @@ def activate_window(hwnd):
         return False
 
 
+def is_fullscreen_window(hwnd) -> bool:
+    """True for exclusive/borderless fullscreen, where external resizing is
+    pointless: the client fills its monitor. The console policy is to leave
+    such a client exactly as it is instead of fighting it.
+    """
+    try:
+        rect = get_client_rect(int(hwnd))
+        import win32api
+        monitor = win32api.MonitorFromWindow(
+            int(hwnd), win32con.MONITOR_DEFAULTTONEAREST)
+        left, top, right, bottom = win32api.GetMonitorInfo(monitor)["Monitor"]
+        fills = (rect["left"] <= left + 2 and rect["top"] <= top + 2
+                 and rect["right"] >= right - 2 and rect["bottom"] >= bottom - 2)
+        if not fills:
+            return False
+        style = win32gui.GetWindowLong(int(hwnd), win32con.GWL_STYLE)
+        if not style & win32con.WS_CAPTION:
+            return True
+        return _is_maximized(int(hwnd))
+    except Exception:
+        return False
+
+
 def _is_maximized(hwnd) -> bool:
     """``win32gui.IsZoomed`` is absent from some pywin32 builds; user32 has it."""
     try:

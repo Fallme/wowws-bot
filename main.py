@@ -47,6 +47,7 @@ from core.window import (
     ensure_game_window_size,
     find_game_window,
     fit_game_window,
+    is_fullscreen_window,
     get_client_rect,
     is_game_window,
     is_usable_game_window,
@@ -573,11 +574,18 @@ def wait_for_game_window(timeout: float = 60.0, poll_interval: float = 1.0, shou
 
 
 def keep_game_window_size(hwnd) -> bool:
-    """Apply the run's fixed client size; False when none was requested."""
+    """Apply the run's fixed client size; False when none was requested.
+
+    A fullscreen/borderless client fills its monitor and cannot be resized
+    from outside, so it is deliberately left exactly as the user started it.
+    """
     size = configured_game_window_size()
     if size is None:
         return False
-    fit_game_window(int(hwnd or 0), size)
+    hwnd = int(hwnd or 0)
+    if is_fullscreen_window(hwnd):
+        return True
+    fit_game_window(hwnd, size)
     return True
 
 
@@ -595,7 +603,7 @@ def refresh_game_window(bot: BattleBot, *, maximize: bool = True) -> bool:
         return False
     hwnd, title, _rect = windows[0]
     if is_game_window(current) and int(hwnd) == current:
-        if not keep_game_window_size(current) and maximize and not is_usable_game_window(current):
+        if not keep_game_window_size(current) and maximize:
             maximize_game_window(current, force=os.environ.get("WOWS_MAXIMIZE_WINDOW", "0") == "1")
         return True
     if is_game_window(current) and int(hwnd) != current:
@@ -5076,16 +5084,22 @@ def run():
     )
     if ensure_bound_game_foreground(bot):
         if fixed_window_size:
+            if is_fullscreen_window(bot.hwnd):
+                logger.info("游戏以全屏启动，保持全屏，不调整窗口尺寸")
             # The client applies its saved size while the login and port
             # screens load, so repeat the request until it sticks.
-            if ensure_game_window_size(bot.hwnd, fixed_window_size, timeout=8.0):
+            elif ensure_game_window_size(bot.hwnd, fixed_window_size, timeout=8.0):
                 logger.info("已在启动时把游戏窗口固定为 %sx%s；后续会持续复检",
                             fixed_window_size[0], fixed_window_size[1])
             else:
                 logger.warning("启动时未能固定游戏窗口为 %sx%s；运行中会继续重试",
                                fixed_window_size[0], fixed_window_size[1])
+        elif (os.environ.get("WOWS_MAXIMIZE_WINDOW", "0") == "1"
+              and not is_fullscreen_window(bot.hwnd)):
+            maximize_game_window(bot.hwnd, force=True)
+            logger.info("已在启动时最大化游戏窗口；后续切换不再改动窗口尺寸")
         else:
-            logger.info("已在启动时最大化游戏窗口；后续切换不再改动窗口位置")
+            logger.info("保持游戏窗口原状（不最大化、不改尺寸）")
         # Entering the game starts with the cursor parked in the middle so no
         # map tooltip or edge control is left hovering over the HUD.
         center_game_cursor(bot.hwnd)
