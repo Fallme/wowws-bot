@@ -120,12 +120,23 @@ def test_combat_tick_bypasses_deterministic_rules_when_ai_operates(monkeypatch, 
     from bot import BattleBot
     session, bot_ns, gamepad, analysis = make_session(monkeypatch, tmp_path)
     session.set_modes(observe=True, operate=True)
+    import numpy as np
+    from types import SimpleNamespace
+    from core.ui import ScreenState
+
     bot = object.__new__(BattleBot)
     bot.ai = session
     session.bot = bot
     bot.tick = 1
+    bot.hwnd = 1
+    bot._ai_fast_logged = True
+    bot._ended_state_streak = 0
     bot.last_analysis = None
     bot._unknown_since = None
+    bot.vision = SimpleNamespace(
+        grab=lambda *_a, **_k: np.zeros((720, 1280, 3), np.uint8),
+        classify_screen=lambda _image: ScreenState.BATTLE,
+    )
     bot.analyze = lambda: analysis
     bot._finish_tick = lambda _analysis: None
     bot._execute_rules = lambda *_args: pytest.fail("deterministic rules ran under AI control")
@@ -165,11 +176,13 @@ def test_ai_operate_skips_deterministic_analysis(monkeypatch):
     bot.tick = 3
     bot.hwnd = 1
     bot._ai_fast_logged = False
+    bot._ended_state_streak = 0
     bot.distance_reader = None
     bot.vision = SimpleNamespace(
         grab=lambda *_a, **_k: np.zeros((720, 1280, 3), np.uint8),
         classify_screen=lambda _image: ScreenState.BATTLE,
-        read_health_fraction=lambda *_a, **_k: 0.8,
+        read_health_fraction=lambda *_a, **_k: pytest.fail(
+            "OCR ran under AI control"),
     )
     bot.ai = SimpleNamespace(
         operate=True, tick=lambda _analysis, _now: calls.append(1) or True)
@@ -177,3 +190,34 @@ def test_ai_operate_skips_deterministic_analysis(monkeypatch):
     bot.analyze = lambda: pytest.fail("deterministic analysis ran under AI control")
     assert BattleBot.combat_tick(bot) == "ai"
     assert calls == [1]
+
+
+def test_ai_operate_keeps_ocr_off_outside_battle_frames():
+    import numpy as np
+    from types import SimpleNamespace
+    from core.ui import ScreenState
+    from bot import BattleBot
+
+    bot = object.__new__(BattleBot)
+    bot.tick = 1
+    bot.hwnd = 1
+    bot._ai_fast_logged = True
+    bot._ended_state_streak = 0
+    bot._unknown_since = None
+    bot._post_battle_grace_seconds = 99.0
+    bot.last_movement_command = None
+    bot.last_movement_reason = ""
+    bot._last_movement_mode = "idle"
+    bot.distance_reader = None
+    bot.vision = SimpleNamespace(
+        grab=lambda *_a, **_k: np.zeros((720, 1280, 3), np.uint8),
+        classify_screen=lambda _image: ScreenState.PORT,
+        read_health_fraction=lambda *_a, **_k: pytest.fail(
+            "OCR ran under AI control"),
+    )
+    bot.ai = SimpleNamespace(operate=True, tick=lambda *_a: pytest.fail(
+        "the operator ticked outside a battle frame"))
+    bot.gamepad = SimpleNamespace(pause_automation=lambda: None)
+    bot._finish_tick = lambda _analysis: None
+    bot.analyze = lambda: pytest.fail("deterministic analysis ran under AI control")
+    assert BattleBot.combat_tick(bot) == "waiting"

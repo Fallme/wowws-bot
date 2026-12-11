@@ -210,8 +210,8 @@ init().catch(error=>toast(error.message,true));
       document.getElementById("aiLastTool").textContent=ai.last_tool||"—";
       document.getElementById("aiFault").textContent=ai.fault||data.error||"";
       document.getElementById("aiNote").textContent=operate.checked
-        ?"AI 操作中：原驾驶逻辑已停用，随时可关闭。"
-        :"默认关闭；开启「AI 操作」会自动启动内置 AI。";
+        ?"AI 操作中：状态与血量由模型看截图判断，不再使用 OCR；原驾驶逻辑已停用，随时可关闭。"
+        :"默认关闭；开启「AI 操作」会自动启动内置 AI；接管后不再使用 OCR。";
       document.getElementById("aiOperator").textContent="内置 AI："+
         (op.running?`运行中 · ${op.model||"模型"}`:"未运行");
       const log=document.getElementById("aiOperatorLog");

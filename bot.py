@@ -3011,13 +3011,13 @@ class BattleBot:
         return target_track, nearest, observation, evidence, stable_distance
 
     def _ai_fast_analysis(self):
-        """Cheap frame + safety checks while the AI owns state analysis.
+        """Screenshot-only state while the AI owns the battle.
 
-        The model reads the screenshot itself; running the full deterministic
-        OCR (viewport labels, target distance, minimap contacts, consumables)
-        every tick would duplicate that work and can issue no commands anyway.
-        Returns None whenever the normal path must decide (not a battle frame,
-        or HP reached zero).
+        The model reads the picture itself, so no OCR runs under AI control:
+        neither the deterministic drivers nor a low-frequency HP reader. Only
+        colour/geometry screen classification stays, because the lifecycle
+        still needs positive evidence for battle and result pages. HP is
+        left unrecognised on purpose; the model sees the HP bar in the frame.
         """
         try:
             image = self.vision.grab(self.hwnd, allow_stale=True)
@@ -3027,37 +3027,21 @@ class BattleBot:
             state = self.vision.classify_screen(image)
         except Exception:
             state = ScreenState.UNKNOWN
-        if state != ScreenState.BATTLE:
-            return None
-        health = getattr(self, "_ai_health", 1.0)
-        recognized = bool(getattr(self, "_ai_health_recognized", False))
-        if self.tick % 3 == 0:
-            reader = getattr(self.vision, "read_health_fraction", None)
-            if callable(reader):
-                try:
-                    value = reader(
-                        image,
-                        getattr(getattr(self, "distance_reader", None), "backend", None),
-                    )
-                except Exception:
-                    value = None
-                if value is not None:
-                    health, recognized = float(value), True
-                    self._ai_health = float(value)
-                    self._ai_health_recognized = True
-        if recognized and health <= 0.0:
-            return None
+        raw_ended = state == ScreenState.RESULTS
+        if raw_ended:
+            self._ended_state_streak += 1
+        else:
+            self._ended_state_streak = 0
         height, width = image.shape[:2]
         analysis = BattleAnalysis(image=image, width=width, height=height)
-        analysis.in_battle = True
-        analysis.health = health
-        analysis.health_recognized = recognized
+        analysis.in_battle = state == ScreenState.BATTLE
+        analysis.ended = self._ended_state_streak >= 2
         analysis.frame_observed_at = time.monotonic()
         if not getattr(self, "_ai_fast_logged", False):
             self._ai_fast_logged = True
             logger.info(
-                "[AI] AI 接管：状态由模型分析，跳过确定性 OCR 驾驶分析"
-                "（仅保留画面分类与低频血量安全检查）"
+                "[AI] AI 接管：状态全部由模型看截图判断，不再运行 OCR"
+                "（仅保留颜色/几何画面分类用于进出战斗判定）"
             )
         return analysis
 
@@ -3066,15 +3050,28 @@ class BattleBot:
         ai = getattr(self, "ai", None)
         if ai is not None and getattr(ai, "operate", False):
             fast = self._ai_fast_analysis()
-            if fast is not None:
-                self.last_analysis = fast
+            if fast is None:
+                # A screenshot-less tick must not fall back to OCR while the
+                # model owns control; hold the previous state for one frame.
+                if self.last_analysis is not None:
+                    self._finish_tick(self.last_analysis)
+                return "waiting"
+            self.last_analysis = fast
+            if fast.in_battle:
                 self._unknown_since = None
-                now = time.monotonic()
-                if ai.tick(fast, now):
+                if ai.tick(fast, time.monotonic()):
                     self._finish_tick(fast)
                     return "ai"
-        analysis = self.analyze()
-        self.last_analysis = analysis
+            if getattr(ai, "operate", False):
+                analysis = fast
+            else:
+                # The operator disarmed itself (heartbeat timeout or a manual
+                # pause): hand the tick back to the deterministic OCR driver.
+                analysis = self.analyze()
+                self.last_analysis = analysis
+        else:
+            analysis = self.analyze()
+            self.last_analysis = analysis
         if analysis.health_recognized and analysis.health <= 0.0:
             # Only release an automation-held key; do not issue new commands.
             self._release_manual_steering()
