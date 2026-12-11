@@ -103,6 +103,25 @@ TOOL_ALIASES = {
 }
 
 
+def _clean_detect(value):
+    """Keep the model's detection report short and printable."""
+    if isinstance(value, str):
+        return {"summary": value.strip()[:300]} if value.strip() else {}
+    if not isinstance(value, dict):
+        return {}
+    report = {}
+    for key, item in list(value.items())[:16]:
+        name = str(key).strip()[:24]
+        if isinstance(item, (dict, list)):
+            text = json.dumps(item, ensure_ascii=False)
+        else:
+            text = str(item)
+        text = " ".join(text.split())[:80]
+        if name and text:
+            report[name] = text
+    return report
+
+
 def parse_action(text):
     cleaned = re.sub(r"```(?:json)?", "", text or "").strip()
     start, end = cleaned.find("{"), cleaned.rfind("}")
@@ -116,7 +135,11 @@ def parse_action(text):
     args = data.get("args") or {}
     if not isinstance(args, dict):
         raise ValueError("args 必须是对象")
-    return tool, args, str(data.get("why", ""))[:200], str(data.get("thought", ""))[:800]
+    scene = " ".join(str(data.get("scene", "")).split())[:60]
+    detect = _clean_detect(data.get("detect") if "detect" in data
+                           else data.get("detections"))
+    return (tool, args, str(data.get("why", ""))[:200],
+            str(data.get("thought", ""))[:800], scene, detect)
 
 
 def _state_summary(state):
@@ -463,7 +486,17 @@ def system_prompt(skill, game_prompt, tools, think, perception="ocr"):
         lines.append(f"- {tool['name']}: {tool.get('description', '')} "
                      f"参数 {json.dumps(tool.get('inputSchema', {}), ensure_ascii=False)}")
     lines.append("")
-    lines.append("只回复一个 JSON：{\"tool\": \"...\", \"args\": {...}, \"why\": \"...\"}，不要解释、不要 Markdown。")
+    lines.append(
+        "每次先全面侦测画面：判断场景（战斗中/港口/结算/加载/菜单），把看到的一切"
+        "（血量、敌舰数量与方位、距离、航向航速、起火/进水、鱼雷来袭、主炮与鱼雷装填、"
+        "消耗品、岛屿/搁浅风险、点位、队友与飞机等）写进 detect；"
+        "然后判断当前场景该做什么，只下发一个动作。"
+    )
+    lines.append(
+        "只回复一个 JSON：{\"scene\": \"战斗中\", \"detect\": {\"hp\": \"63%\", "
+        "\"敌人\": \"3 艘 11 点方向\"}, \"tool\": \"...\", \"args\": {...}, "
+        "\"why\": \"...\"}，不要解释、不要 Markdown。"
+    )
     return "\n".join(lines)
 
 
@@ -473,6 +506,15 @@ def bridge_log(text: str) -> None:
         bridge("POST", "/log", {"text": text})
     except Exception:
         pass
+
+
+def _detect_brief(scene, detect):
+    """One-line report of what the model says it sees this turn."""
+    parts = []
+    if scene:
+        parts.append(f"场景={scene}")
+    parts.extend(f"{key}={value}" for key, value in detect.items())
+    return " · ".join(parts)[:280] or "模型未回报"
 
 
 def _state_brief(state: dict) -> str:
@@ -602,10 +644,13 @@ def main():
                 else:
                     raise
             model_latency_ms = round((time.time() - t_chat) * 1000)
-            tool, args, why, thought = parse_action(reply)
+            tool, args, why, thought, scene, detect = parse_action(reply)
             memory.record(state, tool, args, why, thought)
             operating = bool((state.get("ai") or {}).get("operate"))
             brief = _state_brief(state)
+            observed = _detect_brief(scene, detect)
+            if observed == "模型未回报" and brief != "状态读取中":
+                observed = brief
             suggestion = f"{tool} {json.dumps(args, ensure_ascii=False)}".strip()
             if tool in {"none", "observe_state"} or not operating:
                 # Observation only: never dispatch, but surface a short
@@ -613,9 +658,9 @@ def main():
                 trainer.log_turn(state, shot_bytes,
                                  {"tool": tool, "args": args, "why": why},
                                  {}, thought, model_latency_ms, think)
-                line = (f"观察({brief}) 建议: {suggestion} — {why}"
+                line = (f"侦测({observed}) 建议: {suggestion} — {why}"
                         if tool not in {"none", "observe_state"}
-                        else f"观察({brief}) 等待 — {why}")
+                        else f"侦测({observed}) 等待 — {why}")
                 bridge_log(line)
                 log(f"{model} {line}"
                     + (f" [{thought[:60]}]" if thought else ""))
@@ -629,7 +674,7 @@ def main():
                              {"tool": tool, "args": args, "why": why},
                              payload, thought, model_latency_ms, think)
             status = "OK" if ok else "FAIL " + last_error
-            line = f"下发({brief}) {suggestion} → {status} — {why}"
+            line = f"侦测({observed}) 下发 {suggestion} → {status} — {why}"
             bridge_log(line)
             log(f"{model} {line}"
                 + (f" [{thought[:60]}]" if thought else ""))

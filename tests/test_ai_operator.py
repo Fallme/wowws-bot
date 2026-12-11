@@ -14,17 +14,22 @@ def load_module():
 
 def test_parse_action_accepts_fenced_json():
     module = load_module()
-    tool, args, why, thought = module.parse_action(
-        '```json\n{"thought":"先转向","tool":"drive","args":{"throttle":1,"rudder":0.2},"why":"前进"}\n```')
+    tool, args, why, thought, scene, detect = module.parse_action(
+        '```json\n{"thought":"先转向","tool":"drive","args":{"throttle":1,"rudder":0.2},'
+        '"why":"前进","scene":"战斗中","detect":{"hp":"63%","敌舰":3}}\n```')
     assert tool == "drive" and args["rudder"] == 0.2 and why == "前进"
     assert thought == "先转向"
+    assert scene == "战斗中"
+    assert detect == {"hp": "63%", "敌舰": "3"}
 
 
 def test_parse_action_normalizes_common_tool_aliases():
     module = load_module()
-    tool, args, why, _ = module.parse_action('{"tool":"fire_weapon","args":{}}')
+    tool, args, why, _thought, _scene, detect = module.parse_action(
+        '{"tool":"fire_weapon","args":{}}')
     assert tool == "fire"
-    tool, _, _, _ = module.parse_action('{"tool":"move","args":{"throttle":1}}')
+    assert detect == {}
+    tool, _, _, _, _, _ = module.parse_action('{"tool":"move","args":{"throttle":1}}')
     assert tool == "drive"
 
 
@@ -78,3 +83,26 @@ def test_sash_memory_persists_episodes(tmp_path):
     reloaded = module.SashMemory(path=path)
     assert len(reloaded.episodes) == 1
     assert reloaded.episodes[0]["thought"] == "保持航向"
+
+
+def test_parse_action_sanitizes_the_detection_report():
+    module = load_module()
+    _tool, _args, _why, _thought, scene, detect = module.parse_action(json.dumps({
+        "tool": "none",
+        "scene": "  战斗中\n敌舰接近  ",
+        "detect": {"hp": "63%\n", "敌舰": {"count": 3}, "空": ""},
+    }))
+    assert scene == "战斗中 敌舰接近"
+    assert detect == {"hp": "63%", "敌舰": '{"count": 3}'}
+    # A string report is folded into one field so nothing is dropped.
+    *_, scene2, detect2 = module.parse_action(
+        '{"tool":"none","scene":"港口","detect":"在港口，左侧船坞"}')
+    assert scene2 == "港口"
+    assert detect2 == {"summary": "在港口，左侧船坞"}
+
+
+def test_detect_brief_is_one_short_line():
+    module = load_module()
+    line = module._detect_brief("战斗中", {"hp": "63%", "敌舰": "3 艘"})
+    assert line == "场景=战斗中 · hp=63% · 敌舰=3 艘"
+    assert module._detect_brief("", {}) == "模型未回报"
