@@ -69,10 +69,11 @@
     var note = "已是最新版本。";
     if (data.error) {
       note = "更新检查失败：" + String(data.error).slice(0, 140);
-    } else if (update) {
-      note = "发现新版本 " + latest + "，建议更新后再运行任务。";
     } else if (data.local_ahead) {
-      note = "本地版本高于仓库主分支。";
+      note = "本地版本高于仓库主分支：更新不会覆盖本地提交（开发机保持本地）。";
+    } else if (update) {
+      note = "发现新版本 " + latest + "：「立即更新」会把本机同步为 Git 版本" +
+        "（有本地改动会先备份到 git stash）。";
     }
     var auto = data.auto_update || {};
     if (auto.result && auto.result.ok) {
@@ -199,7 +200,14 @@
         .then(function (response) { return response.json(); })
         .then(function (data) {
           if (data && data.ok) {
-            text("updateNote", "更新完成：" + (data.before || "") + " → " + (data.after || "") + "，请重启控制台。");
+            if (data.local_ahead || data.changed === false) {
+              text("updateNote", data.output || "已是最新版本。");
+              applyButton.textContent = "已是最新";
+              return;
+            }
+            text("updateNote", (data.output || "已同步到 Git 版本") +
+              (data.stashed ? "；本地改动已存入 git stash（需要时 git stash pop 找回）" : "") +
+              "，请重启控制台。");
             applyButton.textContent = "已更新";
           } else {
             text("updateNote", "更新失败：" + ((data && data.error) || "未知错误"));

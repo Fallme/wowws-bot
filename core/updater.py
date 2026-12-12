@@ -407,7 +407,15 @@ def _git(args: list[str], *, env=None, timeout: float = 120.0):
 
 
 def apply_update() -> dict[str, Any]:
-    """Fast-forward the checkout to origin/main. Refuses dirty/ahead trees."""
+    """Bring the checkout to origin/main, or keep it when local is ahead.
+
+    Policy:
+    - Local commits ahead of origin are never discarded: a developer checkout
+      stays as it is (and the console says so) instead of being pulled down.
+    - Otherwise the checkout is synchronised to exactly what git has. Tracked
+      or untracked local edits are first saved with ``git stash -u`` so the
+      reset never loses them.
+    """
     if not (BASE_DIR / ".git").exists():
         return {"ok": False, "error": "当前安装不是 git 仓库，无法自动更新"}
     try:
@@ -416,10 +424,7 @@ def apply_update() -> dict[str, Any]:
         return {"ok": False, "error": f"git 不可用: {error}"}
     if status.returncode != 0:
         return {"ok": False, "error": (status.stderr or "git status 失败").strip()[:400]}
-    if status.stdout.strip():
-        return {"ok": False,
-                "error": "工作区有未提交的本地改动，已停止自动更新",
-                "detail": status.stdout.strip()[:600]}
+    dirty = bool(status.stdout.strip())
     before = local_version()
     try:
         old = _git(["rev-parse", "HEAD"], timeout=30).stdout.strip()
@@ -447,24 +452,35 @@ def apply_update() -> dict[str, Any]:
 
         behind = commit_count("HEAD..origin/main")
         ahead = commit_count("origin/main..HEAD")
-        if behind and ahead:
-            # A local-only commit plus an upstream commit cannot be fast
-            # forwarded; say exactly what is blocking instead of a raw git error.
-            return {"ok": False,
-                    "error": (f"本地有 {ahead} 个未推送提交、远端有 {behind} 个新提交，"
-                              "无法快进；请让 AI 执行合并（git merge origin/main）"),
-                    "ahead": ahead, "behind": behind}
+        if ahead:
+            # Never pull a developer checkout down: local-only commits win.
+            return {"ok": True, "before": before, "after": before,
+                    "old_commit": old[:12], "new_commit": old[:12],
+                    "changed": False, "local_ahead": ahead,
+                    "restart_required": False,
+                    "output": (f"本地领先 {ahead} 个提交，保持本地版本，"
+                               "未从 Git 覆盖；如已决定推送请先 push")}
         if not behind:
-            new = _git(["rev-parse", "HEAD"], timeout=30).stdout.strip()
-            after = local_version()
-            return {"ok": True, "before": before, "after": after,
-                    "old_commit": old[:12], "new_commit": new[:12],
+            return {"ok": True, "before": before, "after": before,
+                    "old_commit": old[:12], "new_commit": old[:12],
                     "changed": False, "restart_required": True,
                     "output": "已是最新版本"}
-        merge = _git(["merge", "--ff-only", "origin/main"])
-        if merge.returncode != 0:
-            return {"ok": False,
-                    "error": (merge.stderr or merge.stdout or "无法快进合并").strip()[:600]}
+
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        stashed = False
+        if dirty:
+            saved = _git(["stash", "push", "-u", "-m", f"自动更新备份 {stamp}"],
+                         timeout=120)
+            if saved.returncode != 0:
+                return {"ok": False,
+                        "error": ("本地改动无法自动备份（git stash 失败），已停止同步: "
+                                  + (saved.stderr or saved.stdout or "").strip()[:300])}
+            stashed = True
+        reset = _git(["reset", "--hard", "origin/main"], timeout=120)
+        if reset.returncode != 0:
+            return {"ok": False, "stashed": stashed,
+                    "error": ("同步到 Git 版本失败（本地改动已备份到 git stash）: "
+                              + (reset.stderr or reset.stdout or "").strip()[:300])}
         new = _git(["rev-parse", "HEAD"], timeout=30).stdout.strip()
     except (OSError, subprocess.SubprocessError) as error:
         return {"ok": False, "error": f"执行 git 更新失败: {error}"}
@@ -472,7 +488,9 @@ def apply_update() -> dict[str, Any]:
     return {"ok": True, "before": before, "after": after,
             "old_commit": old[:12], "new_commit": new[:12],
             "changed": bool(old and new and old != new), "restart_required": True,
-            "output": ((merge.stdout or "") + (merge.stderr or "")).strip()[:800]}
+            "stashed": stashed, "backup_stash": "git stash pop 可找回" if stashed else "",
+            "output": ("已同步到 Git 版本"
+                       + ("；本地改动已存入 git stash" if stashed else ""))}
 
 
 def check_for_updates(*, force: bool = False) -> dict[str, Any]:
