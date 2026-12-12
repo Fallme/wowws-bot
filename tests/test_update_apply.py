@@ -40,3 +40,60 @@ def test_clean_repo_without_remote_reports_fetch_failure(tmp_path, monkeypatch):
     result = updater.apply_update()
     assert result["ok"] is False
     assert result["error"]
+
+
+def test_diverged_history_asks_for_an_ai_merge(tmp_path, monkeypatch):
+    make_repo(tmp_path)
+    monkeypatch.setattr(updater, "BASE_DIR", tmp_path)
+
+    class Result:
+        returncode = 0
+        stderr = ""
+
+        def __init__(self, stdout=""):
+            self.stdout = stdout
+
+    def fake_git(args, **_kwargs):
+        if args[0] == "status":
+            return Result("")
+        if args[0] == "fetch":
+            return Result("")
+        if args[0] == "rev-list":
+            return Result("2\n" if args[2] == "HEAD..origin/main" else "3\n")
+        if args[0] == "merge":
+            raise AssertionError("a diverged history must not be ff-merged")
+        return Result("abc123\n")
+
+    monkeypatch.setattr(updater, "_git", fake_git)
+    result = updater.apply_update()
+    assert result["ok"] is False
+    assert "3" in result["error"] and "2" in result["error"]
+    assert "AI" in result["error"]
+
+
+def test_up_to_date_checkout_reports_no_change(tmp_path, monkeypatch):
+    make_repo(tmp_path)
+    monkeypatch.setattr(updater, "BASE_DIR", tmp_path)
+
+    class Result:
+        returncode = 0
+        stderr = ""
+
+        def __init__(self, stdout=""):
+            self.stdout = stdout
+
+    def fake_git(args, **_kwargs):
+        if args[0] == "status":
+            return Result("")
+        if args[0] == "fetch":
+            return Result("")
+        if args[0] == "rev-list":
+            return Result("0\n")
+        if args[0] == "merge":
+            raise AssertionError("nothing to fast-forward")
+        return Result("abc123\n")
+
+    monkeypatch.setattr(updater, "_git", fake_git)
+    result = updater.apply_update()
+    assert result["ok"] is True and result["changed"] is False
+    assert result["output"] == "已是最新版本"

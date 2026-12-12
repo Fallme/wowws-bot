@@ -437,6 +437,30 @@ def apply_update() -> dict[str, Any]:
                     break
         if fetch.returncode != 0:
             return {"ok": False, "error": (fetch.stderr or "git fetch 失败").strip()[:600]}
+
+        def commit_count(revision: str) -> int:
+            counted = _git(["rev-list", "--count", revision], timeout=30)
+            try:
+                return int((counted.stdout or "0").strip() or 0)
+            except ValueError:
+                return 0
+
+        behind = commit_count("HEAD..origin/main")
+        ahead = commit_count("origin/main..HEAD")
+        if behind and ahead:
+            # A local-only commit plus an upstream commit cannot be fast
+            # forwarded; say exactly what is blocking instead of a raw git error.
+            return {"ok": False,
+                    "error": (f"本地有 {ahead} 个未推送提交、远端有 {behind} 个新提交，"
+                              "无法快进；请让 AI 执行合并（git merge origin/main）"),
+                    "ahead": ahead, "behind": behind}
+        if not behind:
+            new = _git(["rev-parse", "HEAD"], timeout=30).stdout.strip()
+            after = local_version()
+            return {"ok": True, "before": before, "after": after,
+                    "old_commit": old[:12], "new_commit": new[:12],
+                    "changed": False, "restart_required": True,
+                    "output": "已是最新版本"}
         merge = _git(["merge", "--ff-only", "origin/main"])
         if merge.returncode != 0:
             return {"ok": False,
