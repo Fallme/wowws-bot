@@ -35,5 +35,8 @@ Desktop.ini
 *.env
 credentials/
 
+# Local-only extensions (multi-account plugin; never pushed)
+local_ext/
+
 # Local app/session config
 .claude/
