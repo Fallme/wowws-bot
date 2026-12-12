@@ -123,3 +123,13 @@ def test_stale_install_is_not_in_active_counts(tmp_path):
     assert result["total"] == 2
     assert result["active_7d"] == 1
     assert result["active_30d"] == 1
+
+def test_people_and_person_times_counted_separately(collector):
+    for _ in range(3):
+        post(collector, {"install_id": "c" * 32, "event": "start"})
+    post(collector, {"install_id": "d" * 32, "event": "start"})
+
+    result = stats(collector)
+    # Two installations (people) but four start events (person-times).
+    assert result["total"] == 2
+    assert result["starts"] == 4

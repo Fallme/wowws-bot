@@ -244,7 +244,10 @@ def _telemetry_stats() -> dict[str, Any]:
         logger.debug("活跃统计读取失败: %s", error)
         return {}
     result = {}
-    for key in ("active_7d", "active_30d", "total"):
+    # People come from the server's unique-install table; the counters below
+    # are events (person-times) and are labelled as such in the console.
+    for key in ("active_7d", "active_30d", "total", "today_active",
+                "starts", "updates", "rounds_ok", "rounds_fail"):
         try:
             if payload.get(key) is not None:
                 result[key] = int(payload[key])

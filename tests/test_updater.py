@@ -178,3 +178,17 @@ def test_network_failure_is_cached_briefly_then_retried(monkeypatch):
     updater.STATUS_PATH.write_text(json.dumps(stale), encoding="utf-8")
     updater.check_for_updates()
     assert calls == [False, False]
+
+
+def test_telemetry_stats_keep_people_and_person_times_separate(monkeypatch):
+    def fake_http(url, **_kwargs):
+        return (b'{"active_7d":9,"total":12,"today_active":3,'
+                b'"starts":40,"updates":7,"rounds_ok":21}')
+
+    monkeypatch.delenv("WOWS_TELEMETRY", raising=False)
+    monkeypatch.setattr(updater, "_http", fake_http)
+    stats = updater._telemetry_stats()
+    # active_7d/total are unique installs (people); the rest are events.
+    assert stats["active_7d"] == 9 and stats["total"] == 12
+    assert stats["starts"] == 40 and stats["updates"] == 7
+    assert stats["rounds_ok"] == 21 and stats["today_active"] == 3

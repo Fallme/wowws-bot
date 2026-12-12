@@ -59,9 +59,23 @@
     var days = [7, 30].find(function (n) {
       return Number.isSafeInteger(stats["active_" + n + "d"]) && stats["active_" + n + "d"] >= 0;
     });
-    text("updateActive", days
-      ? "最近 " + days + " 天有 " + stats["active_" + days + "d"] + " 人用过"
-      : "暂无使用人数统计");
+    var people = days
+      ? "最近 " + days + " 天 " + stats["active_" + days + "d"] + " 人（独立安装）用过"
+      : "暂无使用人数统计";
+    if (Number.isSafeInteger(stats.total)) {
+      people += " · 累计 " + stats.total + " 人";
+    }
+    var times = [];
+    if (Number.isSafeInteger(stats.starts)) times.push("启动 " + stats.starts + " 次");
+    if (Number.isSafeInteger(stats.updates)) times.push("更新 " + stats.updates + " 次");
+    if (Number.isSafeInteger(stats.rounds_ok)) times.push("完成对局 " + stats.rounds_ok + " 场");
+    var usage = people + (times.length ? "；人次： " + times.join("、") : "");
+    var activeNode = document.getElementById("updateActive");
+    text("updateActive", usage);
+    if (activeNode) {
+      activeNode.title = "「人」按匿名安装编号去重（同一台机器重装或更换数据目录会算作新的安装）；" +
+        "启动/更新/对局是事件次数（人次），由每台设备匿名心跳累计。";
+    }
     if (Number.isSafeInteger(stats.local_git_events)) {
       var activity = Number.isSafeInteger(stats.git_events) ? "已接入设备更新 / 拉取 " + stats.git_events + " 次" : "本机更新 / 拉取 " + stats.local_git_events + " 次";
       text("updateActive", days ? document.getElementById("updateActive").textContent + " · " + activity : activity);
