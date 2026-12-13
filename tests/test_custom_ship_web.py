@@ -53,14 +53,26 @@ class CustomShipWebTests(unittest.TestCase):
         self.assertIn("state.terminating", javascript)
         self.assertIn(".delete-preset-button", stylesheet)
 
+    def test_brand_icon_only_opens_the_local_plugin(self):
+        html = (self.ROOT / "index.html").read_text(encoding="utf-8")
+        javascript = (self.ROOT / "app.js").read_text(encoding="utf-8")
+
+        self.assertIn('id="brandMonogram"', html)
+        self.assertIn("127.0.0.1:8901/api/health", javascript)
+        self.assertIn('window.open(page,"local-accounts")', javascript)
+        self.assertIn("brand.addEventListener(\"click\",open)", javascript)
+        # A public install has no plugin: the handler simply returns.
+        self.assertIn("if(!available)return;", javascript)
+
     def test_window_mode_switch_offers_fixed_1080_client(self):
         html = (self.ROOT / "index.html").read_text(encoding="utf-8")
         javascript = (self.ROOT / "app.js").read_text(encoding="utf-8")
 
         self.assertIn('data-window-mode="fixed1080"', html)
-        self.assertIn('data-window-mode="fixed720"', html)
+        self.assertIn('data-window-mode="fixed1080"', html)
         self.assertIn("1920×1080", html)
-        self.assertIn("1280×720", html)
+        self.assertNotIn('data-window-mode="fixed720"', html)
+        self.assertNotIn("1280×720", html)
         self.assertIn("wows_window_mode", javascript)
         self.assertIn("window_mode:windowMode()", javascript)
 

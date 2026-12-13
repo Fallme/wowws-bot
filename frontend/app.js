@@ -158,6 +158,46 @@ document.querySelectorAll("[data-ocr-device]").forEach(button=>button.onclick=()
 renderOcrDevice();
 init().catch(error=>toast(error.message,true));
 
+/* 左上角徽标：只有本机运行了多账号插件时才响应点击，其他安装点击无反应。 */
+(function(){
+  const brand=document.getElementById("brandMonogram");
+  if(!brand)return;
+  const endpoint="http://127.0.0.1:8901/api/health";
+  const page="http://127.0.0.1:8901/";
+  let available=false;
+  function timeoutSignal(ms){
+    if(typeof AbortSignal!=="undefined"&&typeof AbortSignal.timeout==="function")return AbortSignal.timeout(ms);
+    const controller=new AbortController();
+    setTimeout(()=>controller.abort(),ms);
+    return controller.signal;
+  }
+  async function probe(){
+    try{
+      const response=await fetch(endpoint,{cache:"no-store",signal:timeoutSignal(900)});
+      if(!response.ok)throw new Error("extension unavailable");
+      const data=await response.json();
+      if(!data||data.ok!==true)throw new Error("extension disabled");
+      available=true;
+      brand.style.cursor="pointer";
+      brand.title="打开多账号插件（本地扩展）";
+    }catch(error){
+      available=false;
+      brand.style.cursor="";
+      brand.title="";
+    }
+  }
+  function open(event){
+    if(!available)return;
+    if(event&&event.type==="keydown"&&event.key!=="Enter"&&event.key!==" ")return;
+    if(event)event.preventDefault();
+    window.open(page,"local-accounts");
+  }
+  brand.addEventListener("click",open);
+  brand.addEventListener("keydown",open);
+  probe();
+  setInterval(probe,15000);
+})();
+
 /* 日志浮窗：桌面置顶窗口（浅金风格，可拖动/缩放/调透明度） */
 (function(){
   const open=document.getElementById("floatLogBtn");

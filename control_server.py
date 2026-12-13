@@ -1053,8 +1053,8 @@ def run_flag(payload, key):
     return value
 
 
-WINDOW_MODES = frozenset({"original", "max", "fixed1080", "fixed720"})
-FIXED_WINDOW_SIZES = {"fixed1080": "1920x1080", "fixed720": "1280x720"}
+WINDOW_MODES = frozenset({"original", "max", "fixed1080"})
+FIXED_WINDOW_SIZES = {"fixed1080": "1920x1080"}
 
 
 def resolve_window_mode(payload):
@@ -1062,6 +1062,9 @@ def resolve_window_mode(payload):
     mode = str(payload.get("window_mode", "") or "").strip().lower()
     if not mode:
         mode = "max" if run_flag(payload, "maximize_window") else "original"
+    if mode == "fixed720":
+        # The 1280x720 preset was removed; keep old saved tasks resumable.
+        mode = "fixed1080"
     if mode not in WINDOW_MODES:
         raise ValueError("未知的游戏窗口模式")
     return mode
