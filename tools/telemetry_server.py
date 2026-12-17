@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import threading
 import time
@@ -231,7 +232,36 @@ class Handler(BaseHTTPRequestHandler):
         if path in {"/healthz", "/wows-telemetry/healthz"}:
             self._json(HTTPStatus.OK, {"ok": True})
             return
+        update_match = re.fullmatch(
+            r"/(?:wows-telemetry/)?update/(wowws_bot_windows\.zip|VERSION)", path
+        )
+        if update_match:
+            self._send_update_file(update_match.group(1))
+            return
         self._json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+
+    def _send_update_file(self, name: str):
+        update_dir = getattr(self.server, "update_dir", None)
+        target = update_dir / name if update_dir else None
+        if target is None or not target.is_file():
+            self._json(HTTPStatus.NOT_FOUND, {"error": "update_missing"})
+            return
+        try:
+            size = target.stat().st_size
+            handle = open(target, "rb")
+        except OSError:
+            self._json(HTTPStatus.NOT_FOUND, {"error": "update_missing"})
+            return
+        content_type = ("application/zip" if name.endswith(".zip")
+                        else "text/plain; charset=utf-8")
+        with handle:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            shutil.copyfileobj(handle, self.wfile, 256 * 1024)
 
     def do_POST(self):
         path = self.path.rstrip("/")
@@ -296,6 +326,8 @@ def serve(host: str, port: int, db: Path):
     server.report_dir = Path(os.environ.get("WOWS_REPORT_DIR")
                              or db.parent / "reports")
     server.store = store
+    server.update_dir = Path(os.environ.get("WOWS_UPDATE_DIR")
+                             or db.parent / "releases")
     server.serve_forever()
 
 

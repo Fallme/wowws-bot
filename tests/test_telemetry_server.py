@@ -133,3 +133,29 @@ def test_people_and_person_times_counted_separately(collector):
     # Two installations (people) but four start events (person-times).
     assert result["total"] == 2
     assert result["starts"] == 4
+
+
+def test_update_files_are_served_with_content_length(tmp_path):
+    store = Store(tmp_path / "telemetry.db")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.store = store
+    server.update_dir = tmp_path / "releases"
+    server.update_dir.mkdir()
+    (server.update_dir / "VERSION").write_text("2026.12.17.3\n", encoding="utf-8")
+    (server.update_dir / "wowws_bot_windows.zip").write_bytes(b"PK\x03\x04test")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        with urllib.request.urlopen(base + "/update/VERSION", timeout=3) as response:
+            assert response.read().decode().strip() == "2026.12.17.3"
+            assert response.headers["Content-Length"] == "14"
+        with urllib.request.urlopen(base + "/update/wowws_bot_windows.zip", timeout=3) as response:
+            assert response.read() == b"PK\x03\x04test"
+            assert response.headers["Content-Type"].startswith("application/zip")
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(base + "/update/other.zip", timeout=3)
+        assert error.value.code == 404
+    finally:
+        server.shutdown()
+        server.server_close()

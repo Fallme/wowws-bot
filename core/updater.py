@@ -7,14 +7,17 @@ import json
 import logging
 import os
 import re
+import shutil
 import socket
 import sqlite3
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +33,7 @@ UPDATE_PREFS_PATH = DATA_DIR / "update_prefs.json"
 DEFAULT_HEARTBEAT_URL = "https://aimemo.online/wows-telemetry/heartbeat"
 DEFAULT_STATS_URL = "https://aimemo.online/wows-telemetry/stats"
 DEFAULT_REPO = "Fallme/wowws-bot"
+DEFAULT_UPDATE_MIRROR = "https://aimemo.online/wows-telemetry/update"
 USER_AGENT = "wowws-bot-updater/1.0"
 
 _LOCK = threading.Lock()
@@ -44,6 +48,10 @@ def repo_slug() -> str:
 
 def repo_url() -> str:
     return f"https://github.com/{repo_slug()}"
+
+
+def update_mirror_url() -> str:
+    return (os.environ.get("WOWS_UPDATE_MIRROR") or DEFAULT_UPDATE_MIRROR).strip().rstrip("/")
 
 
 def local_version() -> str:
@@ -126,6 +134,14 @@ def _remote_version() -> tuple[str, str]:
     headers = {"Accept": "application/vnd.github+json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    mirror = update_mirror_url()
+    if mirror:
+        try:
+            value = _http(f"{mirror}/VERSION", timeout=5.0).decode("utf-8", "replace").strip()
+            if value:
+                return value.splitlines()[0].strip(), "aimemo-mirror"
+        except (OSError, urllib.error.URLError):
+            pass
     # The contents API is the most reliable source on networks where
     # raw.githubusercontent.com or jsDelivr is throttled.
     for url in (
@@ -409,6 +425,174 @@ def _git(args: list[str], *, env=None, timeout: float = 120.0):
                           env=env, creationflags=flags)
 
 
+MAX_ARCHIVE_BYTES = 200 * 1024 * 1024
+PROTECTED_UPDATE_DIRS = {
+    ".git", ".venv", "venv", "env", "data", "runtime", "dist", "local_ext",
+    ".claude", "snapshots", "debug", "training_assets", "credentials",
+}
+
+
+def _archive_urls() -> list[str]:
+    custom = os.environ.get("WOWS_UPDATE_ARCHIVE_URLS", "").strip()
+    urls: list[str] = []
+    if custom:
+        urls.extend(part for part in re.split(r"[,\s]+", custom) if part)
+    mirror = update_mirror_url()
+    if mirror:
+        urls.append(f"{mirror}/wowws_bot_windows.zip")
+    repo = repo_slug()
+    github = f"https://github.com/{repo}/archive/refs/heads/main.zip"
+    api = f"https://api.github.com/repos/{repo}/zipball/main"
+    urls.extend((github, f"https://ghproxy.net/{github}", api, f"https://ghproxy.net/{api}"))
+    seen: set[str] = set()
+    unique: list[str] = []
+    for url in urls:
+        if url not in seen:
+            seen.add(url)
+            unique.append(url)
+    return unique
+
+
+def _download_archive(destination: Path) -> str:
+    """Download the main-branch source archive, trying direct and ghproxy URLs."""
+    errors: list[str] = []
+    proxies: list[str | None] = [None]
+    fallback = [p for p in _proxy_candidates() if _proxy_listening(p)]
+    if fallback:
+        proxies.append(fallback[0])
+    for proxy in proxies:
+        for url in _archive_urls():
+            try:
+                if proxy:
+                    opener = urllib.request.build_opener(urllib.request.ProxyHandler(
+                        {"http": proxy, "https": proxy}))
+                else:
+                    opener = urllib.request.build_opener()
+                request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+                chunks: list[bytes] = []
+                total = 0
+                with opener.open(request, timeout=45.0) as response:
+                    while True:
+                        chunk = response.read(256 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > MAX_ARCHIVE_BYTES:
+                            raise ValueError("更新包过大")
+                        chunks.append(chunk)
+                data = b"".join(chunks)
+                if data[:2] != b"PK":
+                    raise ValueError("返回内容不是 ZIP 更新包")
+                destination.write_bytes(data)
+                return url
+            except (OSError, urllib.error.URLError, ValueError) as error:
+                errors.append(f"{url}: {error}")
+    raise RuntimeError("; ".join(errors[-4:]) or "没有可用的更新包来源")
+
+
+def _extract_release_archive(zip_path: Path, destination: Path) -> Path:
+    """Safely extract an archive whose files may share one top-level folder."""
+    with zipfile.ZipFile(zip_path) as archive:
+        members = archive.infolist()
+        top_parts: set[str] = set()
+        for info in members:
+            name = info.filename.replace("\\", "/")
+            pure = Path(name)
+            if pure.is_absolute() or ".." in pure.parts:
+                raise ValueError(f"更新包包含非法路径: {name}")
+            if pure.parts:
+                top_parts.add(pure.parts[0])
+        prefix = next(iter(top_parts)) if len(top_parts) == 1 else ""
+        for info in members:
+            name = info.filename.replace("\\", "/")
+            pure = Path(name)
+            if prefix and pure.parts and pure.parts[0] == prefix:
+                relative = Path(*pure.parts[1:]) if len(pure.parts) > 1 else Path()
+            else:
+                relative = pure
+            if not relative.parts:
+                continue
+            target = destination / relative
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(info) as source, open(target, "wb") as output:
+                shutil.copyfileobj(source, output)
+    if not any(destination.glob("*/VERSION")) and not (destination / "VERSION").is_file():
+        candidates = [path.parent for path in destination.rglob("VERSION")]
+        if candidates:
+            return candidates[0]
+        raise ValueError("更新包缺少 VERSION 文件")
+    if (destination / "VERSION").is_file():
+        return destination
+    return next(destination.glob("*/VERSION")).parent
+
+
+def _apply_archive_tree(source_root: Path, base_dir: Path) -> list[str]:
+    updated: list[str] = []
+    for path in source_root.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(source_root)
+        if relative.parts[0].casefold() in PROTECTED_UPDATE_DIRS:
+            continue
+        target = base_dir / relative
+        try:
+            if target.is_file() and target.read_bytes() == path.read_bytes():
+                continue
+        except OSError:
+            pass
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(target.name + ".wows-update-tmp")
+        shutil.copyfile(path, temporary)
+        os.replace(temporary, target)
+        updated.append(relative.as_posix())
+    return updated
+
+
+def _apply_archive_update() -> dict[str, Any]:
+    """Update a ZIP/extracted install (no .git) from the GitHub source archive."""
+    before = local_version()
+    try:
+        with tempfile.TemporaryDirectory(prefix="wowws-update-") as temporary:
+            archive_path = Path(temporary) / "update.zip"
+            try:
+                source_url = _download_archive(archive_path)
+            except (OSError, urllib.error.URLError, RuntimeError) as error:
+                return {"ok": False, "error": f"下载更新包失败: {error}"}
+            extract_dir = Path(temporary) / "extract"
+            extract_dir.mkdir()
+            try:
+                source_root = _extract_release_archive(archive_path, extract_dir)
+            except (OSError, zipfile.BadZipFile, ValueError) as error:
+                return {"ok": False, "error": f"更新包无效: {error}"}
+            if not (source_root / "main.py").is_file():
+                return {"ok": False, "error": "更新包缺少 main.py"}
+            try:
+                archive_version = (source_root / "VERSION").read_text(
+                    encoding="utf-8", errors="replace").strip().splitlines()[0].strip()
+            except (OSError, IndexError):
+                archive_version = ""
+            available, local_ahead = version_state(before, archive_version)
+            if archive_version and not available:
+                output = ("本地版本领先，保持本地版本" if local_ahead
+                          else "已是最新版本")
+                return {"ok": True, "before": before, "after": before,
+                        "changed": False, "local_ahead": 1 if local_ahead else 0,
+                        "restart_required": False, "output": output}
+            updated = _apply_archive_tree(source_root, BASE_DIR)
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"ok": False, "error": f"部署更新包失败: {error}"}
+    after = local_version()
+    return {"ok": True, "before": before, "after": after,
+            "old_commit": "", "new_commit": "",
+            "changed": bool(updated) or before != after,
+            "files_updated": len(updated), "source": source_url,
+            "restart_required": True,
+            "output": f"已从更新包部署 {len(updated)} 个文件（{archive_version}），请重启控制台"}
+
+
 def apply_update() -> dict[str, Any]:
     """Bring the checkout to origin/main, or keep it when local is ahead.
 
@@ -420,7 +604,7 @@ def apply_update() -> dict[str, Any]:
       reset never loses them.
     """
     if not (BASE_DIR / ".git").exists():
-        return {"ok": False, "error": "当前安装不是 git 仓库，无法自动更新"}
+        return _apply_archive_update()
     try:
         status = _git(["status", "--porcelain"], timeout=30)
     except (OSError, subprocess.SubprocessError) as error:

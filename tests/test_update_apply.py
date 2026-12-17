@@ -18,10 +18,67 @@ def make_repo(path):
     git(path, "commit", "-q", "-m", "init")
 
 
-def test_non_git_directory_is_refused(tmp_path, monkeypatch):
+def test_non_git_install_updates_from_archive(tmp_path, monkeypatch):
+    import zipfile
+
+    (tmp_path / "VERSION").write_text("1.0.0\n", encoding="utf-8")
+    (tmp_path / "main.py").write_text("old\n", encoding="utf-8")
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "keep.json").write_text('{"user": true}', encoding="utf-8")
     monkeypatch.setattr(updater, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(updater, "VERSION_PATH", tmp_path / "VERSION")
+
+    def fake_download(destination):
+        with zipfile.ZipFile(destination, "w") as archive:
+            archive.writestr("wowws-bot-main/VERSION", "1.0.1\n")
+            archive.writestr("wowws-bot-main/main.py", "new\n")
+            archive.writestr("wowws-bot-main/core/new.py", "x = 1\n")
+            archive.writestr("wowws-bot-main/data/keep.json", '{"bad": true}')
+        return "https://example.test/archive.zip"
+
+    monkeypatch.setattr(updater, "_download_archive", fake_download)
     result = updater.apply_update()
-    assert result["ok"] is False and "git" in result["error"]
+    assert result["ok"] is True and result["changed"] is True
+    assert result["before"] == "1.0.0" and result["after"] == "1.0.1"
+    assert (tmp_path / "main.py").read_text(encoding="utf-8") == "new\n"
+    assert (tmp_path / "core" / "new.py").read_text(encoding="utf-8") == "x = 1\n"
+    assert (tmp_path / "data" / "keep.json").read_text(encoding="utf-8") == '{"user": true}'
+    assert "1.0.1" in result["output"]
+
+
+def test_non_git_archive_with_same_version_keeps_files(tmp_path, monkeypatch):
+    import zipfile
+
+    (tmp_path / "VERSION").write_text("1.0.0\n", encoding="utf-8")
+    (tmp_path / "main.py").write_text("local\n", encoding="utf-8")
+    monkeypatch.setattr(updater, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(updater, "VERSION_PATH", tmp_path / "VERSION")
+
+    def fake_download(destination):
+        with zipfile.ZipFile(destination, "w") as archive:
+            archive.writestr("repo-main/VERSION", "1.0.0\n")
+            archive.writestr("repo-main/main.py", "remote\n")
+        return "https://example.test/archive.zip"
+
+    monkeypatch.setattr(updater, "_download_archive", fake_download)
+    result = updater.apply_update()
+    assert result["ok"] is True and result["changed"] is False
+    assert result["output"] == "已是最新版本"
+    assert (tmp_path / "main.py").read_text(encoding="utf-8") == "local\n"
+
+
+def test_archive_rejects_path_traversal(tmp_path):
+    import zipfile
+
+    archive_path = tmp_path / "bad.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("../evil.txt", "x")
+    try:
+        updater._extract_release_archive(archive_path, tmp_path / "out")
+    except ValueError as error:
+        assert "非法路径" in str(error)
+    else:
+        raise AssertionError("path traversal must be rejected")
 
 
 def test_dirty_tree_without_a_remote_still_reports_fetch_failure(
