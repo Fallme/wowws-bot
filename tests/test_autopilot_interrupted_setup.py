@@ -127,7 +127,7 @@ def test_interrupted_second_click_resumes_third_and_never_restarts_its_budget(se
     bot.enable_opening_autopilot.assert_not_called()
     state.paused = False
     assert main.configure_opening_autopilot(bot) is True
-    assert [backend for backend, *_ in state.clicks] == ["physical", "message", "message"]
+    assert [backend for backend, *_ in state.clicks] == ["physical", "physical", "physical"]
     assert len({(x, y) for _, x, y in state.clicks}) == 3
     assert state.actions.count("M_open") == 2
     assert bot._tactical_map_attempts_used >= 3
@@ -232,6 +232,17 @@ def test_loading_handoff_verifies_pending_route_before_full_speed_and_keeps_budg
     bot._resynchronize_forward_controls.assert_not_called()
 
 
+def test_preconfigured_route_carries_confirmed_indicator_across_reset(setup):
+    bot = setup.bot
+    bot.opening_autopilot_active = True
+    bot._opening_autopilot_preconfigured = True
+    bot._native_autopilot_confirmed = True
+    assert main.run_battle(bot)
+    assert bot.opening_autopilot_active and bot._native_autopilot_confirmed
+    bot.enable_generic_center_route.assert_not_called()
+    bot.gamepad.resynchronize_forward_controls.assert_not_called()
+
+
 def test_same_battle_ordinary_resume_keeps_generic_navigation_without_reopening_m(setup):
     bot, state = setup.bot, setup.state
     bot.generic_center_route_active = True
@@ -271,3 +282,14 @@ def test_settlement_closes_deferred_setup_before_next_match_gets_its_own_budget(
                                 loading_already_seen=True, should_stop=lambda: state.captures > 80)
     assert len(state.clicks) == 1 and state.clicks[0][0] == "physical"
     assert bot._tactical_map_attempts_used == 1
+
+
+def test_dead_at_start_latches_zero_health_and_never_starts_generic_driving(setup):
+    bot, state = setup.bot, setup.state
+    bot._opening_autopilot_attempted = False
+    bot.vision.read_health_fraction = lambda *_args: 0.0
+    assert main.run_battle(bot, resume_existing=False) is True
+    assert bot._cached_health == 0.0 and bot._health_ocr_valid
+    bot.enable_generic_center_route.assert_not_called()
+    bot.gamepad.full_speed.assert_not_called()
+    assert state.clicks == []

@@ -409,7 +409,7 @@ class UserInterventionMonitor:
             resume_surface = previous
         self._last_foreground = current
         self._resume_foreground = resume_surface
-        self._resume_foreground_until = now + 60.0
+        self._resume_foreground_until = now + 3.0
         return True
 
     def _note_user_intervention(self, now: float, *, trigger: str) -> None:

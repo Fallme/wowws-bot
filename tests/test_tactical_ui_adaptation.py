@@ -268,3 +268,43 @@ def test_axis_work_budget_rejects_ambiguous_model_sets():
     assert module._axes(models, 100, 700, perspective=True) == []
     with patch.object(module, "MAX_AXIS_EVALUATIONS", 1):
         assert module._axes(models[:11], 50, 100, perspective=True) == []
+
+
+def test_large_lower_right_minimap_is_never_taken_for_the_tactical_map():
+    shape = (1080, 1920)
+    tactical = ((538, 70), (1384, 70), (1415, 947), (509, 947))
+    resident = ((1241, 400), (1915, 400), (1915, 1074), (1241, 1074))
+    frame = grid_frame(shape, tactical)
+    minimap = grid_frame(shape, resident)
+    mask = np.zeros(shape, np.uint8)
+    cv2.fillConvexPoly(mask, np.asarray(resident, np.int32), 255)
+    frame[mask > 0] = minimap[mask > 0]
+
+    geometry = detect_tactical_map_geometry(frame)
+    assert geometry is not None
+    assert np.asarray(geometry.corners) == pytest.approx(np.asarray(tactical), abs=8)
+    assert geometry.normalized_to_pixel((.5, .5))[0] < 1000
+
+    resident_only = grid_frame(shape, resident)
+    assert detect_tactical_map_geometry(resident_only) is None
+    assert not tactical_map_is_open(SimpleNamespace(), resident_only)
+
+
+def test_occluded_grid_registration_never_accepts_resident_minimap():
+    import core.tactical_geometry as module
+
+    shape = (1080, 1920)
+    resident = ((1241, 400), (1915, 400), (1915, 1074), (1241, 1074))
+    frame = grid_frame(shape, resident)
+    resident_geometry = TacticalMapGeometry(shape, resident, 512)
+    minimap_land = np.ones((64, 64), np.uint8)
+    seen = []
+
+    def measure(image, coastline_registration=False):
+        seen.append(image)
+        return resident_geometry
+
+    with patch.object(module, "_measure_tactical_map_geometry", side_effect=measure):
+        assert module.register_occluded_grid(frame, minimap_land) is None
+    # The resident minimap was measured once, then rejected outright.
+    assert 1 <= len(seen) <= 2

@@ -46,7 +46,9 @@ class NativeRouteWatchdog:
         if not valid:
             self._reset_stall()
             return False
-        if (self.last is None or not 0 < now - self.last <= 5 or
+        # Slow OCR frames can be six seconds apart. Keep the same maximum
+        # observation gap as indicator loss, still requiring fresh positions.
+        if (self.last is None or not 0 < now - self.last <= 12 or
                 math.dist(position, self.anchor) > .0015):
             self.anchor = position
             self.since = now

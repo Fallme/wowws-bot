@@ -569,6 +569,19 @@ def _battle_survey_ocr(image, backend):
         question, _choices, action = _battle_survey_evidence(tokens)
         if question and action:
             return tokens, (x1, y1)
+        # The whole-frame fallback is an expensive second OCR pass (seconds
+        # on a 2K client). Only run it when the dialog crop actually contains
+        # survey-like wording; otherwise every recovery frame paid for two
+        # full OCR passes with no chance of matching.
+        dialog_text = "".join(
+            unicodedata.normalize("NFKC", str(getattr(token, "text", "") or ""))
+            for token in tokens
+            if float(getattr(token, "confidence", 0.0)) >= 0.55
+        ).replace(" ", "")
+        if tokens and not any(hint in dialog_text for hint in (
+            "满意", "评价", "这场战斗", "跳过", "暂不", "以后再说", "关闭", "取消", "问卷",
+        )):
+            return tokens, (x1, y1)
         wider_tokens = tuple(backend.recognize(image) or ())
         wider_question, wider_choices, wider_action = _battle_survey_evidence(wider_tokens)
         if wider_question and (wider_action or wider_choices >= 2):
@@ -2899,6 +2912,30 @@ def click_center(hwnd=None):
     return _click_local(hwnd, (width // 2, height // 2))
 
 
+def loading_start_label(image, backend, box=None):
+    """Check the current roster button, without searching the rest of the page."""
+    if backend is None:
+        return False
+    try:
+        height, width = image.shape[:2]
+        if box is None:
+            action = image[int(height*.91):, int(width*.43):int(width*.57)]
+        else:
+            x1, y1, x2, y2 = box
+            pad = max(2, round((y2 - y1) * .15))
+            action = image[max(0, y1-pad):min(height, y2+pad),
+                           max(0, x1-pad):min(width, x2+pad)]
+        words = "".join(str(token.text or "") for token in (backend.recognize(action) or ())
+                        if float(getattr(token, "confidence", 1.0)) >= .65)
+        label = "".join(words.split())
+        return "开始战斗" in label and not any(
+            conflict in label for conflict in ("继续战斗", "离开战斗", "返回港口")
+        )
+    except Exception:
+        logger.debug("加载按钮文字复核失败", exc_info=True)
+        return False
+
+
 def click_loading_start_action(
     hwnd=None,
     image=None,
@@ -2926,6 +2963,9 @@ def click_loading_start_action(
         return False
     try:
         visible = bool(detector(image))
+        countdown = getattr(vision, "countdown_action_box", None)
+        if not visible and backend is not None and callable(countdown):
+            visible = isinstance(countdown(image), tuple)
     except Exception:
         logger.warning("加载页“开始战斗”按钮复核失败，拒绝点击", exc_info=True)
         return False
@@ -2945,6 +2985,8 @@ def click_loading_start_action(
                 logger.debug("加载按钮文字与实际矩形尚未识别，保留页面等待新帧")
                 return False
             x1, y1, x2, y2 = bounds
+            if not loading_start_label(image, backend, bounds):
+                return False
             point = (int((x1 + x2) / 2), int((y1 + y2) / 2))
     else:
         # Legacy diagnostic callers use the narrow, confirmed solid bar.
@@ -3088,6 +3130,8 @@ def queue_next_battle(hwnd=None, *, vision=None, backend=None, should_abort=None
     if backend is not None and action_point is None:
         logger.warning("结算页 OCR 未定位到“继续战斗”，拒绝按旧坐标点击")
         return False
+    if _operation_paused(should_abort):
+        return False
     logger.info("%s 已确认，点击“继续战斗”进入下一局: %s", source.value, action_point)
     clicked = (
         _click_local(hwnd, action_point)
@@ -3106,6 +3150,8 @@ def queue_next_battle(hwnd=None, *, vision=None, backend=None, should_abort=None
             logger.info("[USER] 等待下一局期间暂停，不再派发续局动作")
             return True
         time.sleep(0.25)
+        if _operation_paused(should_abort):
+            return True
         try:
             confirmation = _capture(hwnd)
         except CaptureFault as error:
@@ -3113,6 +3159,10 @@ def queue_next_battle(hwnd=None, *, vision=None, backend=None, should_abort=None
             return True
         state = vision.classify_screen(confirmation)
         if state in {ScreenState.LOADING, ScreenState.BATTLE}:
+            return True
+        countdown = getattr(vision, "countdown_action_box", None)
+        box = countdown(confirmation) if callable(countdown) else None
+        if isinstance(box, tuple) and loading_start_label(confirmation, backend, box):
             return True
         if state == ScreenState.PORT and backend is not None and _verified_action_point(
             confirmation, backend, ("加入战斗",), region=PORT_BATTLE_TEXT_AREA
@@ -3137,6 +3187,10 @@ def queue_next_battle(hwnd=None, *, vision=None, backend=None, should_abort=None
         if no_commander_frames >= 2:
             logger.warning("续局连续两帧文字确认无指挥官提示，交回场景恢复")
             return False
+        # Locating the button can take several seconds. It is only needed
+        # once the single bounded retry is actually due.
+        if attempt < 7 or retried:
+            continue
         retry_point = (
             locator(confirmation, backend)
             if backend is not None and (
@@ -3145,12 +3199,12 @@ def queue_next_battle(hwnd=None, *, vision=None, backend=None, should_abort=None
             )
             else None
         )
-        if attempt >= 7 and not retried and (
+        if (
             state == ScreenState.RESULTS
             or source == ScreenState.QUICK_REQUEUE and retry_point is not None
         ):
             logger.info("继续战斗按钮未生效，重新点击一次")
-            if backend is not None and retry_point is None:
+            if _operation_paused(should_abort) or (backend is not None and retry_point is None):
                 return True
             retry_clicked = (
                 _click_local(hwnd, retry_point)

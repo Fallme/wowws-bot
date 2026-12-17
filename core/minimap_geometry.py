@@ -50,7 +50,11 @@ def minimap_grid_bounds(image):
     height, width = image.shape[:2]
     # Search extents are only ROIs, never the returned map bounds. UI scaling
     # can resize the minimap independently of the window/aspect ratio.
-    for side in dict.fromkeys((min(height, round(width * .32)), min(width, round(height * .95)))):
+    # A compact grid may have only ~300 px of interrupted lines. A large
+    # search window raises the minimum line length beyond those fragments.
+    short = min(width, height)
+    compact = min(short, 640, round(width * .30))
+    for side in dict.fromkeys((min(short, round(width * .32)), compact, min(width, round(height * .95)))):
         if side < 32:
             continue
         bounds = _grid_in_corner(image, side)

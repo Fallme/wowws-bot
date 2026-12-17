@@ -590,6 +590,17 @@ class Vision:
         Ambiguous shapes still require circular evidence; not every ship/UI
         configuration displays a yellow circle.
         """
+        # On compact HUDs the opening kernel can erase the bow of a 7 px
+        # arrow. Resolve the contour at twice the sampling density, then
+        # return the centre in the caller's original minimap coordinates.
+        if min(minimap.shape[:2]) < 360:
+            enlarged = cv2.resize(minimap, None, fx=2, fy=2, interpolation=cv2.INTER_LINEAR)
+            pose = self._measure_player_arrow(enlarged)
+            if pose is not None:
+                return PlayerPose(tuple(x // 2 for x in pose.position), pose.heading)
+        return self._measure_player_arrow(minimap)
+
+    def _measure_player_arrow(self, minimap):
         hsv = cv2.cvtColor(minimap, cv2.COLOR_BGR2HSV)
         # The player marker has a dark outline and can be semi-transparent
         # while the native autopilot is active.  The older near-white-only
@@ -612,7 +623,7 @@ class Vision:
             np.array([15, 40, 60]),
             np.array([40, 255, 255]),
         )
-        yy, xx = np.indices(mask.shape)
+        yellow_y, yellow_x = np.nonzero(yellow)
         candidates = []
         height, width = minimap.shape[:2]
         scale = min(width, height)
@@ -637,19 +648,19 @@ class Vision:
                 continue
             center_x = x + w // 2
             center_y = y + h // 2
-            distance_sq = (xx - center_x) ** 2 + (yy - center_y) ** 2
+            distance_sq = (yellow_x - center_x) ** 2 + (yellow_y - center_y) ** 2
             ring = (
                 (distance_sq >= (scale * 0.075) ** 2)
                 & (distance_sq <= (scale * 0.17) ** 2)
             )
-            ring_score = int(np.count_nonzero((yellow > 0) & ring))
+            ring_score = int(np.count_nonzero(ring))
             # Raw yellow-pixel counts are easily dominated by range text,
             # capture-point strokes, or unrelated arcs elsewhere in the
             # annulus.  A real player marker sits at the centre of a range
             # circle, so its yellow pixels cover many different directions.
             # Count occupied angular sectors and rank that circular evidence
             # ahead of the raw number of pixels.
-            ring_y, ring_x = np.nonzero((yellow > 0) & ring)
+            ring_y, ring_x = yellow_y[ring], yellow_x[ring]
             angles = np.arctan2(
                 ring_y.astype(np.float64) - center_y,
                 ring_x.astype(np.float64) - center_x,
@@ -2444,6 +2455,24 @@ class Vision:
 
     def loading_start_action_box(self, image):
         """Measured roster button bounds; colour alone does not prove its label."""
+        return self.countdown_action_box(image) or self._green_start_box(image)
+
+    def countdown_action_box(self, image):
+        # The countdown variant uses an orange button. Restrict this colour
+        # to the centred bottom action, away from the port header and HUD.
+        orange = self._solid_action_rect(
+            image, LOADING_START_BUTTON,
+            [((3, 150, 115), (23, 255, 255))], (.33, .88, .67, 1), min_aspect=3.5)
+        if orange is not None:
+            left, top, right, bottom = orange
+            height, width = image.shape[:2]
+            if (abs(left + right - width) <= width * .035
+                    and right - left >= width * .055
+                    and top + bottom >= height * 1.86):
+                return orange
+        return None
+
+    def _green_start_box(self, image):
         return self._solid_action_rect(
             image, LOADING_START_BUTTON,
             [((35, 45, 45), (100, 255, 255))], (.28, .70, .72, 1), min_aspect=3.0)
@@ -2740,7 +2769,9 @@ class Vision:
         """
         if image is None or image.size == 0:
             return False
-        if self.loading_start_action_box(image) is not None:
+        # Orange also appears on result/continue buttons. Only the runtime
+        # classifier with a matching OCR label may promote that variant.
+        if self._green_start_box(image) is not None:
             return True
         start_button = self._crop_region(image, LOADING_START_BUTTON)
         if start_button.size == 0:
@@ -2799,20 +2830,69 @@ class Vision:
             and 0.03 < center_bright < 0.20
         )
 
+    def _results_return_button(self, image, orange):
+        """Locate the teal return-to-port button on the orange button's row.
+
+        The button has a glossy gradient whose value/saturation overlaps sea
+        water on bright maps, so colour ranges alone lose it. Its rectangular
+        edge contour is stable across backdrops; the interior hue check keeps
+        sea/artwork contours out.
+        """
+        if orange is None:
+            return None
+        height, width = image.shape[:2]
+        top = max(0, orange[1] - 15)
+        bottom = min(height, orange[3] + 15)
+        right = min(width, orange[0])
+        if bottom <= top or right <= 0:
+            return None
+        roi = image[top:bottom, :right]
+        gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+        edges = cv2.Canny(gray, 40, 120)
+        contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        orange_center_y = (orange[1] + orange[3]) / 2
+        best = None
+        for contour in contours:
+            x, y, cw, ch = cv2.boundingRect(contour)
+            if not (150 <= cw <= 260 and 25 <= ch <= 70
+                    and 3.0 <= cw / max(ch, 1) <= 6.5
+                    and 0.075 * width <= cw <= 0.135 * width):
+                continue
+            box = (x, top + y, x + cw, top + y + ch)
+            if abs((box[1] + box[3]) / 2 - orange_center_y) > 12:
+                continue
+            inner = image[box[1] + 4:box[3] - 4, box[0] + 4:box[2] - 4]
+            if inner.size == 0:
+                continue
+            hsv = cv2.cvtColor(inner, cv2.COLOR_BGR2HSV)
+            hue = float(np.median(hsv[:, :, 0]))
+            saturation = float(np.median(hsv[:, :, 1]))
+            if not (70 <= hue <= 115 and saturation >= 50):
+                continue
+            area = cw * ch
+            if best is None or area > best[0]:
+                best = (area, box)
+        return best[1] if best else None
+
     def in_results(self, image):
-        return_to_port = self._crop_region(image, RESULTS_RETURN_TO_PORT_BUTTON)
-        requeue = self._crop_region(image, RESULTS_REQUEUE_BUTTON)
-        teal_ratio = self._color_ratio(return_to_port, (70, 25, 35), (110, 255, 220))
-        orange_ratio = self._color_ratio(requeue, (5, 80, 80), (25, 255, 255))
-        if teal_ratio > 0.30 and orange_ratio > 0.30:
-            return True
-        teal = self._solid_action_rect(image, RESULTS_RETURN_TO_PORT_BUTTON,
-            [((70, 25, 35), (110, 255, 220))], (.22, .65, .70, .995))
+        # Both action buttons keep a fixed pixel size but move relative to the
+        # client when aspect/resolution changes (1920x1080 puts them lower and
+        # further right than 2560x1494).  Measure the solid orange rectangle
+        # and pair it with the teal return button's edge contour on the same
+        # row; the dimmed sea backdrop matches old broad teal ranges.
         orange = self._solid_action_rect(image, RESULTS_REQUEUE_BUTTON,
             [((5, 80, 80), (25, 255, 255))], (.55, .65, .97, .995))
-        if teal is None or orange is None:
+        if orange is None:
             return False
-        return (teal[2] < orange[0] and
+        # Live HUD consumable buttons sit at the bottom centre and can match
+        # this orange range; the real result buttons always occupy the right
+        # side (cx ~0.80-0.84 of the client width across UI scales).
+        if (orange[0] + orange[2]) / 2 < image.shape[1] * 0.65:
+            return False
+        teal = self._results_return_button(image, orange)
+        if teal is None:
+            return False
+        return (teal[2] <= orange[0] and
                 abs((teal[1] + teal[3]) / 2 - (orange[1] + orange[3]) / 2)
                 <= max(teal[3] - teal[1], orange[3] - orange[1]) * .75)
 
@@ -3738,10 +3818,14 @@ class Vision:
         # of those heuristics, but it also exposes a minimap and HUD anchors.
         # Genuine result/port overlays do not, so this ordering is safe.
         battle_seen = self._has_battle_hud(image)
+        # A dark-sea victory page can match the dimmed port reward overlay
+        # heuristic; explicit result buttons mark it as RESULTS, not UNKNOWN.
+        results_seen = self.in_results(image)
         # This port modal has neither trustworthy port nor battle controls.
         # Keep it UNKNOWN so recovery can dismiss/retry it explicitly instead
         # of ever entering the combat loop.
-        if self._is_port_reward_overlay(image) and not battle_seen:
+        if (self._is_port_reward_overlay(image) and not battle_seen
+                and not results_seen):
             return ScreenState.UNKNOWN
         # After a battle, the game can return to the port while leaving a
         # right-side victory/defeat reward card open.  This is positive proof
@@ -3768,7 +3852,11 @@ class Vision:
         # consumables and minimap overlays can produce the same teal/orange
         # ratios.  A live battle HUD always wins this conflict so combat is
         # never handed to the result-page navigator.
-        if self.in_results(image) and not battle_seen:
+        if (results_seen and not battle_seen
+                and not self._has_battle_hud_layout(image)):
+            # A live HUD layout (player/consumables/minimap anchors) always
+            # wins over result-button geometry, even when a port-colour veto
+            # hid ``battle_seen`` from the looser HUD detector.
             return ScreenState.RESULTS
         port_seen = self.in_port(image)
         if port_seen:

@@ -8,13 +8,16 @@ const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
 for(const [key,name,value,min,max] of [
  ['hp','主机马力 hp',165000,10000,400000],['speed','额定航速 kn',31,5,60],['t90','加速至九成 s',65,5,240],
  ['shift','中舵至满舵 s',17.3,1,60],['radius','满舵半径 m',940,100,3000],
+ ['turnLossPct','满舵掉速 %',24,0,80],
  ['secondaryKm','副炮范围 km',10,1,15]]){
  const label=document.createElement('label'), field=document.createElement('input');
  Object.assign(field,{type:'number',min,max,step:'any',value});
  params[key]=value;label.textContent=name;label.append(field);el('settings').append(label);
  field.onchange=()=>{
-  params[key]=clamp(Number(field.value)||value,min,max);field.value=params[key];
+  params[key]=clamp(Number.isFinite(field.valueAsNumber)?field.valueAsNumber:value,min,max);field.value=params[key];
   if(key==='secondaryKm')secondaryRange=params.secondaryKm*1000;
+  resetAutoMemory();
+  if(activeEnemy)activeEnemy.nextOrder=null;
   draw();
  };
 }
@@ -22,6 +25,7 @@ for(const [id,m] of Object.entries(helmMaps))el('maps').add(new Option(m.name,id
 el('maps').value=Object.keys(helmMaps).find(id=>helmMaps[id].name.includes('Rio'))||el('maps').value;
 let land,mask,ship,trail,playing=false,gear=1,locked=0,last=0,trailTime=0,status='',simClock=0;
 let selected=false,drag=null,goal=null,userGoal=null,placing=false,auto=false,autoPausedByClear=false;
+let manualOverride=false;
 const groundings=[];
 let recoveryUntil=0,recoveryMinUntil=0,recoveryAttempts=0,lastGroundingAt=-999,lastGroundingPos=null,escapeUntil=0,escapeHeading=0;
 const enemies=[];
@@ -159,6 +163,7 @@ function collision(x,y,h){
   y+a*Math.sin(h)+s*Math.cos(h))));
 }
 function reset(){
+ manualOverride=false;
  clearEnemies();
  selectShip(false);
  const map=helmMaps[el('maps').value];land=new Path2D();
@@ -171,7 +176,7 @@ function reset(){
   if(spawn)break;
  }
  if(!spawn)throw Error('没有可用水域起点');
- ship={...spawn,h:0,v:0,r:0,w:0};trail=[spawn];gear=1;locked=0;trailTime=0;status='';simClock=0;
+ ship={...spawn,h:0,v:0,straightV:0,r:0,w:0};trail=[spawn];gear=1;locked=0;trailTime=0;status='';simClock=0;
 spawnPoint={x:spawn.x,y:spawn.y};navGrid=null;navPath=null;navGoal=null;
 goal=null;userGoal=null;enemies.length=0;placing=false;auto=false;autoPausedByClear=false;resetAutoMemory();recoveryUntil=recoveryMinUntil=escapeUntil=0;recoveryAttempts=0;lastGroundingPos=null;el('autoDrive').setAttribute('aria-pressed','false');
  el('info').textContent=map.name+' · 客户端固定岸线 '+map.build;
@@ -181,26 +186,41 @@ function pause(){playing=false;keys.clear();el('play').textContent='开始 / 继
 function toggle(){
  if(playing){pause();return}
  selectShip(false);
- auto=!!goal||enemies.length>0;
+ auto=!manualOverride&&(!!goal||enemies.length>0);
  el('autoDrive').setAttribute('aria-pressed',String(auto));
  playing=true;last=performance.now();el('play').textContent='暂停';canvas.focus()
 }
 function ensurePlaying(){if(!playing)toggle();else canvas.focus()}
+function takeManualControl(){
+ manualOverride=true;
+ if(auto){
+  auto=false;locked=0;recoveryUntil=escapeUntil=0;
+  resetAutoMemory();navGoal=null;navPath=null;
+  if(activeEnemy)activeEnemy.nextOrder=null;
+  el('autoDrive').setAttribute('aria-pressed','false');
+  status='已切回手动';
+ }
+ autoPausedByClear=false;
+}
+function startManual(){
+ ensurePlaying();
+ takeManualControl();
+}
 function lockRudder(direction){
  keys.clear();locked=direction?clamp(locked+direction*.5,-1,1):0;
 }
 orderNames.forEach((name,index)=>{
  const button=document.createElement('button');button.textContent=['倒车','停车','¼','½','¾','全速'][index];button.title=name;button.setAttribute('aria-label',name);
- button.onclick=()=>{gear=index;ensurePlaying();draw()};el('gears').append(button);
+ button.onclick=()=>{startManual();gear=index;draw()};el('gears').append(button);
 });
 for(const button of document.querySelectorAll('[data-lock]')){
- button.onclick=()=>{ensurePlaying();lockRudder(Number(button.dataset.lock));draw()};
+ button.onclick=()=>{startManual();lockRudder(Number(button.dataset.lock));draw()};
 }
 for(const button of document.querySelectorAll('[data-hold]')){
  const key=button.dataset.hold;
  button.onpointerdown=e=>{
   if(e.button!==0)return;
-  e.preventDefault();ensurePlaying();button.setPointerCapture(e.pointerId);
+  e.preventDefault();startManual();button.setPointerCapture(e.pointerId);
   locked=0;keys.add(key);draw();
  };
  button.onlostpointercapture=button.onpointercancel=button.onpointerup=()=>{keys.delete(key);draw()};
@@ -256,13 +276,21 @@ function resetAutoMemory(){
 let motionGoal=null,motionOrders=[],motionStarted=0;
 function integrateHull(p,u,notch,dt){
  const r=p.r+clamp(u-p.r,-dt/params.shift,dt/params.shift);
- const target=orders[notch]*params.speed*.514444*(1-.24*Math.abs(r));
- const gain=target===0?1:params.hp/165000;
- const v=p.v+(target-p.v)*(1-Math.exp(-Math.LN10*gain*dt/params.t90));
+ const straightTarget=orders[notch]*params.speed*.514444;
+ const target=straightTarget*(1-params.turnLossPct/100*Math.abs(r));
+ const gain=straightTarget===0?1:params.hp/165000;
+ const responseFraction=1-Math.exp(-Math.LN10*gain*dt/params.t90);
+ const v=p.v+(target-p.v)*responseFraction;
+ // Replay the same gear history without steering to isolate turn loss.
+ const previous=p.straightV??p.v;
+ const straightV=previous+(straightTarget-previous)*responseFraction;
  const response=u===0&&r===0?1:4;
  const w=p.w+(r*v/params.radius-p.w)*(1-Math.exp(-dt/response));
  const h=p.h+w*dt;
- return {x:p.x+v*Math.cos(h)*dt,y:p.y+v*Math.sin(h)*dt,h,v,r,w};
+ return {x:p.x+v*Math.cos(h)*dt,y:p.y+v*Math.sin(h)*dt,h,v,straightV,r,w};
+}
+function turnLossKn(){
+ return Math.max(0,Math.abs(ship.straightV)-Math.abs(ship.v))/.514444;
 }
 function remainingWaterDistance(target){
  if(!navGrid)buildNavGrid();
@@ -646,7 +674,7 @@ function advance(dt){
  if(collision(x,y,h)){
   groundings.push(groundingRecord());
   if(groundings.length>200)groundings.shift();
-  ship.v=ship.w=0;
+  ship.v=ship.straightV=ship.w=0;
   const nearSameSpot=lastGroundingPos
     &&Math.hypot(ship.x-lastGroundingPos.x,ship.y-lastGroundingPos.y)<=1500;
   if(!nearSameSpot)recoveryAttempts=0;
@@ -720,7 +748,7 @@ function selectShip(value){
 function setBearing(degrees){
  const h=(degrees-90)*Math.PI/180;
  if(collision(ship.x,ship.y,h))status='该航向触岸';
- else{ship.h=h;ship.w=0;status=''}
+ else{ship.h=h;ship.w=0;resetAutoMemory();status=''}
  el('bearing').value=Number(bearing().toFixed(2))%360;draw();
 }
 el('bearingForm').onsubmit=e=>{
@@ -744,6 +772,7 @@ canvas.onpointerdown=e=>{
   const y=cam.top+(e.clientY-rect.top)*cam.view/rect.height;
   if(!goalAllowed(x,y))status='终点必须远离山体且与本舰连通（封闭水域不可达）';
   else{
+   manualOverride=false;
    goal={x,y};userGoal={x,y};activeEnemy=null;navGoal=null;navPath=null;resetAutoMemory();
    status=auto?'已更新终点，到达后再清除敌舰':'终点已放置，点“自动前往”开始';
   }
@@ -769,7 +798,7 @@ canvas.onpointermove=e=>{
  const x=drag.originX+(e.clientX-drag.x)*drag.camera.view/rect.width;
  const y=drag.originY+(e.clientY-drag.y)*drag.camera.view/rect.height;
  if(!dragAllowed(x,y,ship.h)){status='船不能放到山上'}
- else if(x!==ship.x||y!==ship.y){ship.x=x;ship.y=y;trail=[{x,y}];trailTime=0;navGrid=null;navReachable=null;navPath=null;navGoal=null;status=''}
+ else if(x!==ship.x||y!==ship.y){ship.x=x;ship.y=y;trail=[{x,y}];trailTime=0;navGrid=null;navReachable=null;navPath=null;navGoal=null;resetAutoMemory();status=''}
  draw();
 };
 canvas.onlostpointercapture=()=>{drag=null;draw()};
@@ -820,6 +849,10 @@ function draw(){
  el('reading').textContent=Math.abs(percent)<.005?'中舵':(percent<0?'左 ':'右 ')+Math.abs(percent).toFixed(2)+'%';
  el('telemetry').textContent=[(ship.v/.514444).toFixed(1)+' kn','航向 '+Math.round(((ship.h*180/Math.PI+90)%360+360)%360)+'°'].join(' · ');
  el('telemetry').title=status||'';
+ const straightKn=Math.abs(ship.straightV)/.514444;
+ const loss=turnLossKn();
+ const lossPct=straightKn>=.1?loss/straightKn*100:0;
+ el('turnLoss').textContent=loss.toFixed(1)+' kn · '+lossPct.toFixed(1)+'%';
  el('simTime').textContent=Math.floor(simClock/60)+':'+String(Math.floor(simClock%60)).padStart(2,'0');
 }
 function frame(now){let dt=playing?Math.min(.12,(now-last)/1000)*Number(el('rate').value):0;last=now;
@@ -827,7 +860,7 @@ function frame(now){let dt=playing?Math.min(.12,(now-last)/1000)*Number(el('rate
 window.addEventListener('keydown',e=>{
  if(['INPUT','SELECT','BUTTON'].includes(e.target.tagName))return;
  const k=e.key.toLowerCase();if(!['w','s','a','d','q','e',' '].includes(k))return;e.preventDefault();
- if(k!==' '&&auto){auto=false;el('autoDrive').setAttribute('aria-pressed','false');status='已切回手动'}
+ if(k!==' '&&playing)takeManualControl();
  if(k===' '&&!e.repeat){toggle();return}if(!playing)return;
  if('ad'.includes(k)){locked=0;keys.add(k)}else if(!e.repeat){
  if(k==='w'||k==='s')gear=clamp(gear+(k==='w'?1:-1),0,5);
@@ -838,8 +871,12 @@ window.addEventListener('blur',()=>{if(!training)pause()});document.addEventList
 el('maps').onchange=reset;el('zoom').onchange=()=>{draw();canvas.focus()};el('rate').onchange=()=>canvas.focus();el('reset').onclick=reset;el('play').onclick=toggle;
 el('autoDrive').onclick=()=>{
  if(!goal&&!enemies.length){status='请先放置终点或模拟敌舰';draw();return}
- auto=!auto;autoPausedByClear=false;el('autoDrive').setAttribute('aria-pressed',String(auto));
- if(auto){status='自动驾驶中';ensurePlaying()}else{locked=0;status='已切回手动'}
+ if(auto)takeManualControl();
+ else{
+  manualOverride=false;auto=true;autoPausedByClear=false;keys.clear();locked=0;
+  el('autoDrive').setAttribute('aria-pressed','true');
+  status='自动驾驶中';ensurePlaying();
+ }
  draw();canvas.focus();
 };
 el('mapCycle').onclick=()=>{
@@ -881,12 +918,10 @@ function randomTrainingGoal(){
  return null;
 }
 function runTrainingEpisode(){
- ship={...spawnPoint,h:0,v:0,r:0,w:0};trail=[{x:ship.x,y:ship.y}];trailTime=0;simClock=0;
+ ship={...spawnPoint,h:0,v:0,straightV:0,r:0,w:0};trail=[{x:ship.x,y:ship.y}];trailTime=0;simClock=0;
  gear=5;locked=0;avoidSide=0;auto=true;status='';playing=false;navGoal=null;navPath=null;resetAutoMemory();
- enemies.length=0;
- enemies.push(...createEnemies(20));
  let picked=null;
- const enemyTargets=enemies.map(item=>({x:item.x,y:item.y}));
+ const enemyTargets=createEnemies(20).map(item=>({x:item.x,y:item.y}));
  for(let k=0;k<4&&!picked;k++){
   const candidate=(enemyTargets.length?enemyTargets[Math.floor(Math.random()*enemyTargets.length)]:null)||randomTrainingGoal();
   if(!candidate)continue;
@@ -895,11 +930,12 @@ function runTrainingEpisode(){
  }
  if(!picked){trainStats.nopath++;return}
  goal=picked;navGoal=picked;
- const record={goal:{x:Math.round(picked.x),y:Math.round(picked.y)},result:null,route:[]};
+ const record={goal:{x:Math.round(picked.x),y:Math.round(picked.y)},result:null,route:[],maxTurnLossKn:0,turnLossPct:params.turnLossPct};
  let lastDistance=Math.hypot(goal.x-ship.x,goal.y-ship.y),slowSeconds=0;
  for(let step=0;step<12000;step++){
   // advance() runs the steering controller once per physics step.
   advance(0.2);
+  record.maxTurnLossKn=Math.max(record.maxTurnLossKn,turnLossKn());
   if(step%25===0)record.route.push([
    Math.round(ship.x),Math.round(ship.y),
    Number(ship.h.toFixed(3)),Number(ship.r.toFixed(2)),gear
@@ -948,10 +984,12 @@ function restoreAfterTraining(){
  training=false;
  if(trainSaved){
   Object.assign(ship,trainSaved.ship);goal=trainSaved.goal;userGoal=trainSaved.userGoal;auto=trainSaved.auto;
+  gear=trainSaved.gear;locked=trainSaved.locked;status=trainSaved.status;trailTime=trainSaved.trailTime;
+  resetAutoMemory();
   simClock=trainSaved.simClock;trail=trainSaved.trail;navGoal=null;navPath=null;playing=false;
   el('play').textContent='开始 / 继续';
   el('autoDrive').setAttribute('aria-pressed',String(auto));
-  draw();
+  draw();fitControls();
  }
 }
 function trainChunk(){
@@ -968,8 +1006,9 @@ function trainChunk(){
 function startTraining(){
  if(training)return;
  trainTotal=clamp(parseInt(el('trainRounds').value,10)||1000,10,5000);
- pause();auto=false;el('autoDrive').setAttribute('aria-pressed','false');
- trainSaved={ship:{...ship},goal,userGoal,auto,simClock,trail:trail.map(point=>({...point}))};
+ pause();
+ trainSaved={ship:{...ship},goal,userGoal,auto,gear,locked,status,simClock,trailTime,trail};
+ auto=false;el('autoDrive').setAttribute('aria-pressed','false');
  buildNavGrid();spawnPoint=spawnPoint||{x:ship.x,y:ship.y};
  trainStats=newTrainStats();trainIndex=0;trainAbort=false;training=true;
  trainChunk();

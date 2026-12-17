@@ -10,6 +10,7 @@ import pytest
 
 from core.hud_layout import detect_hud_layout
 from core.ocr import OcrToken
+from core.ui import ScreenState
 from core.vision import Vision
 
 
@@ -392,3 +393,56 @@ def test_non_16_9_fallback_anchors_hud_instead_of_stretching():
     stretched = HudLayout(1024, 768)
     _x1, top, _x2, bottom = stretched.rect("health_text")
     assert bottom > 640 and top > 500
+
+
+def test_1080p_results_buttons_are_measured_against_a_sea_backdrop():
+    image = np.full((1080, 1920, 3), (62, 54, 35), np.uint8)
+    noise = np.random.default_rng(7).integers(-8, 9, image.shape[:2] + (1,))
+    image = np.clip(image.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+    # Real 1920x1080 results layout: the buttons sit lower and further right
+    # than the old 2560x1494 relative regions, and the teal button is brighter
+    # than the dimmed sea behind it.
+    cv2.rectangle(image, (858, 998), (1068, 1041), (87, 89, 42), -1)
+    cv2.rectangle(image, (1517, 1001), (1700, 1041), (19, 67, 164), -1)
+    assert Vision().in_results(image)
+    assert Vision().classify_screen(image) == ScreenState.RESULTS
+
+    without_teal = image.copy()
+    without_teal[998:1042, 858:1069] = (62, 54, 35)
+    assert not Vision().in_results(without_teal)
+
+
+def test_bottom_centre_consumables_never_masquerade_as_result_buttons():
+    image = np.full((1080, 1920, 3), (62, 54, 35), np.uint8)
+    # Battle HUD: selected torpedo button (teal) + T/Y consumable fill (orange)
+    # on the same lower row, far left of the real result buttons (~cx 0.80).
+    cv2.rectangle(image, (750, 1020), (950, 1050), (87, 89, 42), -1)
+    cv2.rectangle(image, (1065, 1025), (1137, 1045), (19, 67, 164), -1)
+    assert not Vision().in_results(image)
+
+
+def test_live_hud_layout_prevents_results_classification(monkeypatch):
+    from core.results import ResultRewardReader
+
+    vision = Vision()
+    monkeypatch.setattr(vision, "in_results", lambda _: True)
+    monkeypatch.setattr(vision, "_has_battle_hud", lambda _: False)
+    monkeypatch.setattr(vision, "in_port", lambda _: False)
+    monkeypatch.setattr(vision, "in_loading", lambda _: False)
+    monkeypatch.setattr(vision, "in_exit_confirmation", lambda _: False)
+    monkeypatch.setattr(vision, "in_escape_menu", lambda _: False)
+    monkeypatch.setattr(vision, "_is_port_reward_overlay", lambda _: False)
+    monkeypatch.setattr(vision, "_has_battle_hud_layout", lambda _: True)
+    monkeypatch.setattr(
+        ResultRewardReader, "_looks_like_port_reward_card",
+        staticmethod(lambda _: False),
+    )
+    image = np.zeros((108, 192, 3), np.uint8)
+    assert vision.classify_screen(image) != ScreenState.RESULTS
+
+
+def test_dark_results_page_beats_port_reward_overlay_heuristic(monkeypatch):
+    image = cv2.imread(str(Path(__file__).parent / "fixtures" / "results.png"))
+    vision = Vision()
+    monkeypatch.setattr(vision, "_is_port_reward_overlay", lambda _: True)
+    assert vision.classify_screen(image) == ScreenState.RESULTS

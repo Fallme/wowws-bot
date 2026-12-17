@@ -2163,11 +2163,9 @@ class RunnerManager:
             if self.process is None or STOP_PATH.exists():
                 return False
             state = self._read_runtime_state()
-            fresh = (
-                time.time() - float(state.get("updated_at") or 0) <= 5.0
-            )
-            if fresh and not PAUSE_PATH.exists() and not (
-                state.get("paused_by_user")
+            if not PAUSE_PATH.exists() and not (
+                state.get("state") == "paused"
+                or state.get("paused_by_user")
                 or state.get("manual_intervention_latched")
                 or state.get("manual_intervention_active")
                 or state.get("movement_mode") == "manual_pause"
@@ -2177,21 +2175,10 @@ class RunnerManager:
                 # in front. Only honour Continue while actually paused.
                 logger.info("继续请求被忽略：当前不在暂停状态")
                 return False
-            PAUSE_PATH.unlink(missing_ok=True)
+            # Publish before releasing the latch. Only the worker knows
+            # which render window is bound and whether new input arrived.
             RESUME_PATH.write_text("resume", encoding="utf-8")
-            # Bring the game back as soon as the user continues, so the
-            # runner's next poll finds it in front and resumes OCR instead of
-            # waiting on a window it never raises.
-            try:
-                windows = find_game_window()
-                if windows:
-                    from core.window import ensure_game_window_foreground
-                    if ensure_game_window_foreground(int(windows[0][0])):
-                        logger.info("网页继续：已将游戏切回前台")
-                    else:
-                        logger.info("网页继续：游戏前台切换未完成，交由运行进程重试")
-            except Exception:
-                logger.debug("网页继续时切换游戏前台失败", exc_info=True)
+            PAUSE_PATH.unlink(missing_ok=True)
             return True
 
     def pause(self):
@@ -2274,6 +2261,13 @@ class RunnerManager:
             # database gained its explicit quick_battle column.
             self.store.update_run_quick_battle(state_run_id, True)
         web_paused = bool(running and PAUSE_PATH.exists())
+        if running and not web_paused and RESUME_PATH.exists():
+            # The runner can still be finishing an OCR pass. Show the
+            # accepted request instead of immediately offering Continue again.
+            state.update(state="recovering", message="已收到继续请求，等待重新识别当前画面",
+                         paused_by_user=False, manual_intervention_active=False,
+                         manual_intervention_latched=False, movement_mode="idle",
+                         manual_intervention_remaining_seconds=0.0)
         state["terminating"] = bool(running and STOP_PATH.exists())
         # The runner reports temporary pauses (keyboard/foreground switch) in
         # its own state file. Checking only the web pause file overwrote that
@@ -2281,7 +2275,7 @@ class RunnerManager:
         # already paused and Continue was never offered.
         state["paused_by_user"] = bool(
             running and (
-                web_paused or state.get("paused_by_user")
+                web_paused or state.get("state") == "paused" or state.get("paused_by_user")
                 or state.get("manual_intervention_active")
                 or state.get("manual_intervention_latched")
                 or state.get("movement_mode") == "manual_pause"
@@ -2643,6 +2637,24 @@ class ControlHandler(SimpleHTTPRequestHandler):
                                HTTPStatus.BAD_REQUEST)
                     return
                 self._json({"ok": True, **prefs})
+                return
+            if path == "/api/ingame-browser/fix":
+                try:
+                    from core.ingame_browser import (
+                        diagnose_ingame_browser,
+                        ensure_ingame_browser_access,
+                    )
+
+                    result = ensure_ingame_browser_access(force=True)
+                    self._json({
+                        "ok": True,
+                        **result,
+                        "diagnose": diagnose_ingame_browser(),
+                    })
+                except Exception as error:
+                    logger.exception("修复游戏内置浏览器失败")
+                    self._json({"ok": False, "error": str(error)},
+                               HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
             if path == "/api/update/apply":
                 if RUNNER.status().get("running"):

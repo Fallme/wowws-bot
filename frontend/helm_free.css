@@ -24,6 +24,8 @@ fieldset{border:0;margin:16px 0 0;padding:0;min-width:0}
 legend,label{font-size:13px;font-weight:650}
 legend{padding:0;margin-bottom:6px}
 #gears{gap:2px}#gears button{padding:7px 1px}
+#turnMetrics{margin-top:6px;color:var(--muted,#647078)}
+#turnLoss{font-variant-numeric:tabular-nums;color:var(--ink,#172124)}
 #rudder{position:relative;height:12px;border-radius:5px;margin:6px 2px;background:repeating-linear-gradient(90deg,transparent 0 calc(10% - 1px),#87929966 calc(10% - 1px) 10%),var(--surface-2,#e9ecec);border:1px solid var(--line-2,#ccd1d2)}
 #rudder:after{content:'';position:absolute;left:50%;height:100%;width:1px;background:currentColor}
 #rudder i,#rudder b{position:absolute;height:100%;background:var(--accent,#d9b24c)}

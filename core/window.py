@@ -25,6 +25,60 @@ _INTERACTION_PAUSE_GUARD = None
 _AUTOMATION_INPUT_OBSERVER = None
 MIN_GAME_SURFACE_WIDTH = 640
 MIN_GAME_SURFACE_HEIGHT = 360
+_FOREGROUND_WARN_LAST = {}
+_FOREGROUND_WARN_INTERVAL = 30.0
+_LOG_CLOCK = time.monotonic
+
+
+def _warn_throttled(key, message, *args, interval=_FOREGROUND_WARN_INTERVAL):
+    now = _LOG_CLOCK()
+    last = _FOREGROUND_WARN_LAST.get(key)
+    if last is not None and now - last < interval:
+        return
+    _FOREGROUND_WARN_LAST[key] = now
+    logger.warning(message, *args)
+
+
+def input_desktop_locked() -> bool:
+    """True when the interactive desktop is locked or not the default one.
+
+    While the workstation is locked the foreground window belongs to the lock
+    screen and SetForegroundWindow cannot activate the game. Retrying only
+    spams logs and keeps joining input queues; recovery resumes by itself once
+    the user unlocks the session.
+    """
+    try:
+        user32 = ctypes.windll.user32
+        user32.OpenInputDesktop.restype = ctypes.wintypes.HANDLE
+        user32.OpenInputDesktop.argtypes = [
+            ctypes.wintypes.DWORD, ctypes.wintypes.BOOL, ctypes.wintypes.DWORD,
+        ]
+        user32.CloseDesktop.argtypes = [ctypes.wintypes.HANDLE]
+        user32.GetUserObjectInformationW.argtypes = [
+            ctypes.wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+            ctypes.wintypes.DWORD, ctypes.POINTER(ctypes.wintypes.DWORD),
+        ]
+        user32.GetUserObjectInformationW.restype = ctypes.wintypes.BOOL
+        handle = user32.OpenInputDesktop(0, False, 0x0100)  # DESKTOP_SWITCHDESKTOP
+        if not handle:
+            return True
+        try:
+            needed = ctypes.wintypes.DWORD(0)
+            if not user32.GetUserObjectInformationW(
+                handle, 2, None, 0, ctypes.byref(needed)  # UOI_NAME
+            ) and not needed.value:
+                return False
+            buffer = ctypes.create_unicode_buffer(max(2, needed.value))
+            if not user32.GetUserObjectInformationW(
+                handle, 2, ctypes.cast(buffer, ctypes.c_void_p),
+                ctypes.sizeof(buffer), ctypes.byref(needed),
+            ):
+                return False
+            return buffer.value.lower() != "default"
+        finally:
+            user32.CloseDesktop(handle)
+    except Exception:
+        return False
 
 
 def configured_game_process_names() -> frozenset[str]:
@@ -319,7 +373,7 @@ def activate_window(hwnd):
             # while another desktop app owns the foreground lock.  This Win32
             # activation fallback changes z-order only (SWP_NOMOVE/NOSIZE),
             # never the game's coordinates or size.
-            if not _foreground_matches(hwnd):
+            if not _foreground_matches(hwnd) and not _interaction_paused():
                 try:
                     user32.SwitchToThisWindow(int(hwnd), True)
                 except Exception:
@@ -616,7 +670,19 @@ def ensure_game_window_foreground(hwnd) -> bool:
     if _interaction_paused():
         return False
     if not is_game_window(hwnd):
-        logger.warning("目标窗口不是可见的战舰世界窗口: hwnd=%s", hwnd)
+        _warn_throttled(
+            ("hidden", int(hwnd or 0)),
+            "目标窗口不是可见的战舰世界窗口: hwnd=%s", hwnd,
+        )
+        return False
+    if _foreground_matches(hwnd):
+        _FOREGROUND_WARN_LAST.clear()
+        return True
+    if input_desktop_locked():
+        _warn_throttled(
+            ("locked", int(hwnd or 0)),
+            "桌面已锁定或输入桌面不可交互，暂不切换游戏前台: hwnd=%s", hwnd,
+        )
         return False
     for attempt in range(3):
         if _interaction_paused():
@@ -631,9 +697,10 @@ def ensure_game_window_foreground(hwnd) -> bool:
             return False
         if _foreground_matches(hwnd):
             logger.info("[操作] 前台切换成功：游戏已在最前 hwnd=%s", hwnd)
+            _FOREGROUND_WARN_LAST.clear()
             return True
         time.sleep(0.10 * (attempt + 1))
-    logger.warning("无法将《战舰世界》切换到前台")
+    _warn_throttled(("failed", int(hwnd or 0)), "无法将《战舰世界》切换到前台")
     return False
 
 

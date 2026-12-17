@@ -2012,8 +2012,10 @@ def test_opening_autopilot_requires_lower_left_game_confirmation(message_recover
     assert toggles == ["m", "m"]
     assert len(clicks) == attempts
     assert len(set(clicks)) == attempts
-    assert physical.call_count == 1
-    assert message.call_count == attempts - 1
+    # Unconfirmed clicks keep the physical backend; the tactical map ignores
+    # PostMessage client clicks.
+    assert physical.call_count == attempts
+    assert message.call_count == 0
 
 
 def test_refresh_game_window_rebinds_recreated_hwnd_and_maximizes():

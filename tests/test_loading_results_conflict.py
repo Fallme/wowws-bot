@@ -12,6 +12,34 @@ from core.vision import Vision
 from test_health_clipped_anchor_recovery import LimitedCpuBackend
 
 
+@pytest.mark.parametrize("width,height", [(1280, 720), (2560, 1494), (3440, 1440)])
+def test_orange_countdown_uses_button_text_and_only_one_read(width, height):
+    image = np.full((height, width, 3), 70, np.uint8)
+    image[int(height*.954):int(height*.98), int(width*.454):int(width*.546)] = (0, 65, 190)
+    vision = Vision(screen_capture=object())
+    vision.classify_screen = Mock(return_value=ScreenState.RESULTS)
+    backend = SimpleNamespace(recognize=Mock(return_value=[OcrToken("开始战斗", .99)]))
+    bot = SimpleNamespace(vision=vision, distance_reader=SimpleNamespace(backend=backend))
+    assert main._battle_entry_scene(bot, image) == (ScreenState.LOADING, True)
+    backend.recognize.assert_called_once()
+    vision.classify_screen.assert_not_called()
+    backend.recognize.return_value = [OcrToken("继续战斗", .99)]
+    assert main._battle_entry_scene(bot, image) == (ScreenState.RESULTS, False)
+
+
+def test_countdown_with_transient_unknown_frames_stays_in_same_queue(monkeypatch):
+    bot = SimpleNamespace(vision=SimpleNamespace(grab=Mock(), in_no_commander_confirmation=lambda _: False), hwnd=1,
+                          gamepad=SimpleNamespace(press_space=Mock()))
+    states = [ScreenState.LOADING] + [ScreenState.UNKNOWN] * 5 + [ScreenState.BATTLE] * 2
+    monkeypatch.setattr(main, "_battle_entry_scene", Mock(side_effect=[(s, False) for s in states]))
+    monkeypatch.setattr(main, "ensure_capture_foreground", lambda _: True)
+    monkeypatch.setattr(main, "observe_battle_phase", Mock())
+    monkeypatch.setattr(main.time, "sleep", lambda _: None)
+    assert main.wait_for_battle(bot)
+    bot.gamepad.press_space.assert_not_called()
+    assert bot.vision.grab.call_count == len(states)
+
+
 def test_exact_start_action_overrides_result_artwork_but_not_other_action_words():
     frame = np.zeros((600, 1000, 3), np.uint8)
     vision = SimpleNamespace(classify_screen=lambda _: ScreenState.RESULTS,

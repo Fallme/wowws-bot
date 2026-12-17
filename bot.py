@@ -59,6 +59,8 @@ DEFAULT_DEBUG_ROOT = (
     Path("E:/aimemo/docs/screenshots/wows_driving_trials")
 )
 DEFAULT_KEEP_DEBUG_RUNS = 200
+DEFAULT_BLOCKAGE_ROOT = Path("E:/aimemo/docs/screenshots/wows_blockages")
+DEFAULT_KEEP_BLOCKAGE_RUNS = 60
 DEBUG_MIN_FREE_BYTES = 5 * 1024 ** 3
 
 
@@ -101,6 +103,25 @@ def prune_debug_runs(root: Path, keep: int) -> int:
             "诊断截图保留最近 %s 局，已清理最旧 %s 局 (%s)",
             keep, removed, root,
         )
+    return removed
+
+
+def prune_blockage_runs(root: Path, keep: int = DEFAULT_KEEP_BLOCKAGE_RUNS) -> int:
+    """Keep only the newest blockage evidence folders; they had no cap before."""
+    try:
+        entries = [entry for entry in Path(root).iterdir() if entry.is_dir()]
+    except OSError:
+        return 0
+    if len(entries) <= keep:
+        return 0
+    entries.sort(key=lambda entry: entry.stat().st_mtime)
+    removed = 0
+    for entry in entries[: len(entries) - keep]:
+        shutil.rmtree(entry, ignore_errors=True)
+        removed += 1
+    if removed:
+        logger.info("阻塞诊断证据保留最近 %s 份，已清理最旧 %s 份 (%s)",
+                    keep, removed, root)
     return removed
 
 
@@ -493,6 +514,7 @@ class BattleBot:
         self._flood_status_samples = deque(maxlen=2)
         self._last_flood_status_anchor = False
         self._autopilot_hud_samples = deque(maxlen=3)
+        self._last_route_read_at = float("-inf")
         self._autopilot_hud_absent_since: float | None = None
         self._autopilot_hud_lost_pending = False
         # A single white minimap glyph must never end the native route.  The
@@ -731,9 +753,7 @@ class BattleBot:
         self._flood_samples.clear()
         self._flood_status_samples.clear()
         self._last_flood_status_anchor = False
-        self._autopilot_hud_samples.clear()
-        self._autopilot_hud_absent_since = None
-        self._autopilot_hud_lost_pending = False
+        self._clear_route_loss()
         self._autopilot_arrival_samples.clear()
         self._autopilot_zero_speed_since = None
         self._autopilot_stall_since = None
@@ -1019,6 +1039,7 @@ class BattleBot:
         self.pose_gate = PoseReacquisition()
         self._contact_frame_at = None
         logger.info("小地图 UI 边界变化: %s -> %s；重新确认地图与玩家位置", previous, geometry)
+        self.trained_helm.reset()
         self.begin_tactical_map_static_capture()
         self.route_planner.reset()
         self.island_route_planner.reset()
@@ -1200,8 +1221,7 @@ class BattleBot:
         self.opening_autopilot_target_normalized = target_normalized
         self.autopilot_retry_pending = False
         self.native_autopilot_abandoned = False
-        self._autopilot_hud_samples.clear()
-        self._autopilot_hud_absent_since = None
+        self._clear_route_loss()
         self._autopilot_arrival_samples.clear()
         self._autopilot_zero_speed_since = None
         self._autopilot_stall_since = None
@@ -1256,6 +1276,7 @@ class BattleBot:
         )
         self._round_diagnostics_completed = True
         prune_debug_runs(self._debug_dir.parent, debug_retention_limit())
+        prune_blockage_runs(DEFAULT_BLOCKAGE_ROOT)
         report_debug_disk_budget(self._debug_dir.parent)
         return self._debug_dir
 
@@ -1276,6 +1297,7 @@ class BattleBot:
         self._native_autopilot_started_at = None
         if not self.generic_center_route_active:
             self.movement.reset()
+            self.trained_helm.reset()
             self.navigation_target_lock.reset()
             self.engagement_route_planner.reset()
         self.generic_center_route_active = True
@@ -1484,22 +1506,33 @@ class BattleBot:
 
     def _trained_helm_command(self, analysis: BattleAnalysis, now: float):
         """Use the minimap-trained planner for normal closed-loop driving."""
-        if not self.generic_center_route_active:
+        if self.opening_autopilot_active or not self.generic_center_route_active:
             return None
         if analysis.player_pose_cached or analysis.torpedoes_incoming:
             return None
-        if analysis.kinematic_avoidance_required:
+        if (analysis.kinematic_avoidance_required or analysis.navigation_blocked
+                or analysis.secondary_course is not None or analysis.inside_capture_point):
             return None
         islands = self._battle_map_islands or analysis.minimap_islands
         goal = analysis.navigation_target_normalized
         if not islands or len(islands) < 3 or goal is None:
             return None
+        self._sync_manual_helm()
+        speed = self.map_motion.fresh_speed(now)
+        if speed is None:
+            speed = self.qe_speed_knots * 1.852 / 3600 * float(self.strategy.get("qe_speed_scale", 5.22))
+        coast_angle = self.helm_model.coast_angle(
+            now, speed, self.qe_turning_radius_km, self.yaw_motion.fresh_rate(now),
+            float(self.strategy.get("qe_yaw_response_seconds", 4.0)),
+        )
         return self.trained_helm.plan(
             position=analysis.minimap_player_normalized,
             heading=analysis.minimap_heading,
             goal=goal,
             islands=islands,
             now=now,
+            coast_angle=coast_angle,
+            pixel_span=min(self._route_minimap_shape) if self._route_minimap_shape else None,
         )
 
     def _kinematic_target_normalized(
@@ -1765,6 +1798,32 @@ class BattleBot:
         self._last_applied_rudder = desired
         return desired
 
+    def _clear_route_loss(self):
+        self._autopilot_hud_samples.clear()
+        self._autopilot_hud_absent_since = None
+        self._autopilot_hud_lost_pending = False
+        self._last_route_read_at = float("-inf")
+
+    def _observe_route_indicator(self, visible, observed_at):
+        # Only consecutive observations in one uninterrupted live segment
+        # count. Unreadable text is never evidence for a change of helm.
+        gap = observed_at - self._last_route_read_at
+        if visible is not False or not 0 < gap <= 12.0:
+            self._clear_route_loss()
+        self._last_route_read_at = observed_at
+        if visible is True and not self._native_autopilot_confirmed:
+            self._native_autopilot_confirmed = True
+            logger.info("[SYSTEM] 左下角已识别自动驾驶开启，原生航线确认成功")
+        if (visible is not False or not self._native_autopilot_confirmed
+                or self.native_autopilot_abandoned):
+            return
+        if self._autopilot_hud_absent_since is None:
+            self._autopilot_hud_absent_since = observed_at
+        self._autopilot_hud_samples.append(False)
+        if (len(self._autopilot_hud_samples) >= 3
+                and observed_at - self._autopilot_hud_absent_since >= 6.0):
+            self._autopilot_hud_lost_pending = True
+
     @perf.timed("战斗分析", slow_ms=500)
     def analyze(self) -> BattleAnalysis:
         flush_health_evidence = getattr(self, "_flush_health_transition_evidence", None)
@@ -1822,6 +1881,7 @@ class BattleBot:
                 logger.debug("HUD 布局诊断暂不可用", exc_info=True)
 
         if not analysis.in_battle:
+            self._clear_route_loss()
             self._contact_frame_at = None
             self.pose_gate.samples.clear()
             self.arrow_heading_filter.miss()
@@ -1830,6 +1890,56 @@ class BattleBot:
             self.viewport_target_tracker.reset()
             self.distance_filter.reset()
         if analysis.ended:
+            return analysis
+
+        health = None
+        health_reader = getattr(self.vision, "read_health_fraction", None)
+        health_due = (
+            analysis.in_battle and health_reader is not None
+            and observed_at - self._last_health_ocr_attempt_at >= (
+                3.0 if self._health_ocr_valid and self._cached_health <= 0.0 else 1.0
+            )
+        )
+        if health_due:
+            self._last_health_ocr_attempt_at = observed_at
+            try:
+                health = health_reader(
+                    image,
+                    getattr(self.distance_reader, "backend", None),
+                )
+            except Exception:
+                logger.debug("生命值 OCR 本帧不可用", exc_info=True)
+        # Health is calculated exclusively from the numeric ``current/max``
+        # readout.  Never estimate it from the padded colour bar: on this HUD a
+        # visually full bar occupies only about 88.8% of the old crop.
+        if health is not None and (
+            not math.isfinite(float(health)) or not 0.0 <= float(health) <= 1.0
+        ):
+            health = None
+        if health_due:
+            self._health_loss_tracker.observe(health, observed_at)
+        if health is not None:
+            health = max(0.0, min(float(health), 1.0))
+            if self._health_ocr_valid and abs(health - self._cached_health) >= .08:
+                self._record_health_transition(
+                    image, health, observed_at, analysis.hud_layout, defer=True,
+                )
+            self._cached_health = health
+            self._health_ocr_valid = True
+            self._health_observed_at = observed_at
+        analysis.health = self._cached_health
+        analysis.health_recognized = self._health_ocr_valid and (
+            self._cached_health <= 0.0
+            or observed_at - self._health_observed_at <= 8.0
+        )
+        if analysis.health_recognized and analysis.health <= 0.0:
+            # Spectator frames retain battle anchors but have no speed dial.
+            # Continue checking the scene and periodically re-read numeric HP.
+            self._clear_route_loss()
+            self.native_route_watchdog.reset()
+            self._autopilot_stall_since = None
+            self._cached_speed_knots = None
+            self._last_speed_ocr_attempt_at = float("-inf")
             return analysis
 
         if analysis.in_battle:
@@ -1844,45 +1954,10 @@ class BattleBot:
                     None,
                 )
                 backend = getattr(self.distance_reader, "backend", None)
-                if text_reader is not None and self.tick % 3 == 0:
+                if text_reader is not None and observed_at - self._last_route_read_at >= 2.0:
                     hud_visible = text_reader(image, backend)
                     analysis.autopilot_hud_visible = hud_visible
-                    # ``None`` means OCR/capture was unreadable, not that the
-                    # game's route indicator positively disappeared.  Never
-                    # let an unavailable OCR backend cancel a valid route.
-                    if hud_visible is not None:
-                        self._autopilot_hud_samples.append(bool(hud_visible))
-                    if hud_visible is False:
-                        if self._autopilot_hud_absent_since is None:
-                            self._autopilot_hud_absent_since = time.monotonic()
-                        elif (
-                            len(self._autopilot_hud_samples) >= 3
-                            and not any(self._autopilot_hud_samples)
-                            and time.monotonic() - self._autopilot_hud_absent_since >= 6.0
-                            and self._native_autopilot_confirmed
-                            and not self.native_autopilot_abandoned
-                        ):
-                            # The game dropped the route while the ship still
-                            # had way (e.g. 7 kt), so the low-speed watchdog
-                            # never fired and A/D never took over. Three
-                            # consecutive fresh "not visible" reads are enough.
-                            self._autopilot_hud_lost_pending = True
-                            self._autopilot_hud_samples.clear()
-                            logger.warning(
-                                "[SYSTEM] 左下角“自动驾驶开启”连续消失 %.0f 秒；"
-                                "原生航线疑似掉线，准备切换小地图 A/D 驾驶",
-                                time.monotonic() - self._autopilot_hud_absent_since,
-                            )
-                    else:
-                        self._autopilot_hud_absent_since = None
-                    if hud_visible is True and not self._native_autopilot_confirmed:
-                        self._native_autopilot_confirmed = True
-                        self._autopilot_hud_samples.clear()
-                        self._autopilot_hud_samples.append(True)
-                        self._autopilot_hud_absent_since = None
-                        logger.info(
-                            "[SYSTEM] 左下角已识别“自动驾驶启用”，原生航线确认成功"
-                        )
+                    self._observe_route_indicator(hud_visible, observed_at)
             analysis.autopilot_confirmed = bool(
                 self.opening_autopilot_active
                 and self._native_autopilot_confirmed
@@ -2667,58 +2742,21 @@ class BattleBot:
                 self.viewport_target_tracker.update([], preferred_x=width / 2)
                 self.distance_filter.update(observed_at, None, None)
 
-        health = None
-        health_reader = getattr(self.vision, "read_health_fraction", None)
-        health_due = (
-            analysis.in_battle and health_reader is not None
-            and observed_at - self._last_health_ocr_attempt_at >= 1.0
-        )
-        if health_due:
-            self._last_health_ocr_attempt_at = observed_at
-            try:
-                health = health_reader(
-                    image,
-                    getattr(self.distance_reader, "backend", None),
-                )
-            except Exception:
-                logger.debug("生命值 OCR 本帧不可用", exc_info=True)
-        # Health is calculated exclusively from the numeric ``current/max``
-        # readout.  Never estimate it from the padded colour bar: on this HUD a
-        # visually full bar occupies only about 88.8% of the old crop.
-        if health is not None and (
-            not math.isfinite(float(health)) or not 0.0 <= float(health) <= 1.0
-        ):
-            health = None
-        if health_due:
-            self._health_loss_tracker.observe(health, observed_at)
-        if health is not None:
-            health = max(0.0, min(float(health), 1.0))
-            if self._health_ocr_valid and abs(health - self._cached_health) >= .08:
-                self._record_health_transition(
-                    image, health, observed_at, analysis.hud_layout, defer=True,
-                )
-            self._cached_health = health
-            self._health_ocr_valid = True
-            self._health_observed_at = observed_at
         self._observe_survival_hazards(image, analysis, observed_at)
         if self.tick % 3 == 0:
             self._cached_reload = self.vision.reload_ready(
                 self.vision.find_reload_bar(image)
             )
-        analysis.health = self._cached_health
-        analysis.health_recognized = self._health_ocr_valid and (
-            self._cached_health <= 0.0
-            or observed_at - self._health_observed_at <= 8.0
-        )
         speed_reader = getattr(self.vision, "read_speed_knots", None)
-        # In manual fallback, a fresh multi-frame displacement supplies the
+        # While cruising, a fresh multi-frame displacement supplies the
         # cruising speed without an extra synchronous OCR pass on the helm
         # path. Do not replace low-speed/stall evidence with quantized pixels.
         map_speed = self.map_motion.fresh_speed(observed_at)
         speed_scale = max(0.1, float(self.strategy.get("qe_speed_scale", 5.22)))
         map_knots = map_speed / (speed_scale * 1.852 / 3600.0) if map_speed is not None else None
-        use_map_speed = (analysis.in_battle and self.generic_center_route_active
-                         and self.helm_model.held_rudder and not analysis.player_pose_cached
+        use_map_speed = (analysis.in_battle and not analysis.player_pose_cached
+                         and (self.opening_autopilot_active or
+                              (self.generic_center_route_active and self.helm_model.held_rudder))
                          and map_knots is not None and 5.0 <= map_knots <= self.qe_speed_knots * 1.35)
         # Expensive frames can take several seconds. A tick-count cadence
         # let the four-second cache expire before its next scheduled read.
@@ -3101,14 +3139,6 @@ class BattleBot:
         else:
             analysis = self.analyze()
             self.last_analysis = analysis
-        if analysis.health_recognized and analysis.health <= 0.0:
-            # Only release an automation-held key; do not issue new commands.
-            self._release_manual_steering()
-            self.last_movement_command = None
-            self.last_movement_reason = "舰船生命值为0，停止下发指令并等待结算画面"
-            self._last_movement_mode = "awaiting_results"
-            self._finish_tick(analysis)
-            return "waiting"
         if analysis.ended:
             # Screen classification is intentionally tentative here.  Keep
             # the existing telegraph/rudder until the lifecycle confirms the
@@ -3120,6 +3150,15 @@ class BattleBot:
             self.events.publish("battle.ended", tick=self.tick)
             return "ended"
 
+        if analysis.health_recognized and analysis.health <= 0.0:
+            # Only release an automation-held key; do not issue new commands.
+            self._unknown_since = None
+            self._release_manual_steering()
+            self.last_movement_command = None
+            self.last_movement_reason = "舰船生命值为0，停止下发指令并等待结算画面"
+            self._last_movement_mode = "awaiting_results"
+            self._finish_tick(analysis)
+            return "waiting"
         if not analysis.in_battle:
             # A single missed/transition frame must not pull the engine from
             # FULL to STOP. Release steering only and wait for positive result
@@ -3172,6 +3211,8 @@ class BattleBot:
         self._flood_status_samples.clear()
         self.stuck_recovery.cancel()
         self.native_route_watchdog.reset()
+        self._clear_route_loss()
+        self._autopilot_stall_since = None
         self._pursuit_contact_samples.clear()
         was_active = self._manual_intervention_active
         was_latched = self._manual_intervention_latched
@@ -3210,7 +3251,7 @@ class BattleBot:
                 if web_paused
                 else (
                     f"连续 {float(getattr(self.intervention, 'pause_seconds', 5.0)):.0f} "
-                    "秒无键盘操作后自动恢复；鼠标与切屏不触发暂停，"
+                    "秒无操作后自动恢复，"
                     f"持续操作满 {float(getattr(self.intervention, 'latch_seconds', 20.0)):.0f} "
                     "秒将锁定暂停"
                 ),
@@ -3220,6 +3261,16 @@ class BattleBot:
                 " [USER] 持续切屏/键盘/后台鼠标操作达到 %.0f 秒，已强制暂停；需在控制台或浮窗点击继续",
                 float(getattr(self.intervention, "latch_seconds", 20.0)),
             )
+
+    def finish_manual_pause(self):
+        """Clear the pause display even when the next scene is not a live HUD."""
+        if self._manual_intervention_active and not self.movement_verified:
+            self.feedback.reset()
+        self._manual_intervention_active = False
+        self._manual_intervention_latched = False
+        if self._last_movement_mode == "manual_pause":
+            self._last_movement_mode = None
+            self.last_movement_reason = "暂停已解除，等待重新确认场景"
 
     def _observe_console_trail(self, position, now, source):
         previous = self._minimap_trail[-1] if self._minimap_trail else None
@@ -3457,14 +3508,11 @@ class BattleBot:
 
     def _execute_rules(self, analysis: BattleAnalysis, now: float):
         paused = bool(self.intervention.poll(self.gamepad, now))
-        if not paused and getattr(self.intervention, "resume_scene_pending", False):
-            # A Web resume consumed during combat has already been followed by
-            # this frame's fresh analysis, which is the scene re-verification
-            # the gate asks for. The lifecycle gate is not guaranteed to run
-            # again while driving, so clearing the flag here is what lets the
-            # Continue button actually resume combat instead of freezing the
-            # tick forever.
-            self.intervention.resume_scene_pending = False
+        if not paused and getattr(self.intervention, "resume_scene_pending", False) is True:
+            # Continue may arrive during OCR. Only the lifecycle can validate
+            # the new scene and acknowledge the resume request.
+            self._clear_route_loss()
+            return
         if paused:
             # Freeze command generation only. Do not release rudder or change
             # the latched engine telegraph: the ship keeps executing the last
@@ -3489,11 +3537,7 @@ class BattleBot:
                 )
             )
             logger.info("[SYSTEM] %s，重新识别当前战斗状态并恢复控制", source)
-            if not self.movement_verified:
-                self.feedback.reset()
-            self._manual_intervention_active = False
-            self._manual_intervention_latched = False
-            self._last_movement_mode = None
+            self.finish_manual_pause()
 
         # Survival consumables are independent from steering.  They must be
         # evaluated before the native-autopilot branch returns; otherwise R/T
@@ -3823,7 +3867,7 @@ class BattleBot:
                               if analysis.minimap_distance_km is not None
                               else analysis.target_distance_km)
                 reach = float(self.ship.get("secondary", {}).get("range", 11.4))
-                throttle = trained.throttle
+                throttle = min(command.throttle, trained.throttle)
                 if contact_km is not None and 0 < contact_km <= reach:
                     throttle = min(throttle, .5)
                 command = replace(
@@ -5066,7 +5110,10 @@ class BattleBot:
     def _finish_tick(self, analysis: BattleAnalysis):
         command = self.last_movement_command
         native_rudder = self._sync_manual_helm()
-        if self.opening_autopilot_active:
+        if analysis.health_recognized and analysis.health <= 0.0:
+            analysis.autopilot_enabled = analysis.autopilot_confirmed = False
+            analysis.rudder_indicator = "neutral"
+        elif self.opening_autopilot_active:
             analysis.autopilot_enabled = True
             analysis.autopilot_confirmed = self._native_autopilot_confirmed
             analysis.rudder_indicator = "autopilot"

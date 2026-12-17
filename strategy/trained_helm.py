@@ -7,7 +7,6 @@ caller supplies normalized minimap positions and fixed island polygons.
 """
 from __future__ import annotations
 
-import heapq
 import math
 from dataclasses import dataclass
 
@@ -53,7 +52,6 @@ class TrainedHelm:
         self._goal = None
         self._last_progress_at = 0.0
         self._last_distance = None
-        self._no_progress = 0.0
         self._avoid_side = 0
 
     def reset(self):
@@ -63,7 +61,6 @@ class TrainedHelm:
         self._goal = None
         self._last_progress_at = 0.0
         self._last_distance = None
-        self._no_progress = 0.0
         self._avoid_side = 0
 
     # ---------------------------------------------------------------- grid
@@ -169,11 +166,12 @@ class TrainedHelm:
         return x, y
 
     # ---------------------------------------------------------------- helm
-    def plan(self, *, position, heading, goal, islands, now) -> TrainedCommand | None:
+    def plan(self, *, position, heading, goal, islands, now, coast_angle=0.,
+             pixel_span=None) -> TrainedCommand | None:
         if position is None or heading is None or goal is None:
             return None
         length = math.hypot(*heading)
-        if length < 1e-6:
+        if length < 1e-6 or not all(math.isfinite(v) for v in (*position, *heading, *goal)):
             return None
         bow = math.atan2(heading[1], heading[0])
         signature = _polygon_signature(islands)
@@ -184,30 +182,37 @@ class TrainedHelm:
         if self._blocked is None:
             return None
         goal = (float(goal[0]), float(goal[1]))
-        if self._goal is None or math.dist(goal, self._goal) > 0.02:
+        distance_to_goal = math.dist(position, goal)
+        if distance_to_goal * self.map_span_m <= 300:
+            self._goal = None
+            return TrainedCommand(0.0, 0.0, "已到达终点", arrived=True)
+        if (self._goal is None or math.dist(goal, self._goal) > 0.02
+                or (not self._path and now - self._last_progress_at >= 15)):
             self._goal = goal
             self._path = self._plan(position, goal)
             self._last_progress_at = now
             self._last_distance = None
-            self._no_progress = 0.0
-        distance_to_goal = math.dist(position, goal)
-        if self._last_distance is not None and distance_to_goal < self._last_distance - 0.002:
-            self._last_progress_at = now
-            self._no_progress = 0.0
-        else:
-            self._no_progress += max(0.0, now - self._last_progress_at)
-            if self._no_progress >= 15.0:
-                self._path = self._plan(position, goal)
-                self._no_progress = 0.0
-                self._last_progress_at = now
-        self._last_distance = distance_to_goal
-        if distance_to_goal <= 0.006:  # about 300 m on a 50 km map
-            return TrainedCommand(0.0, 0.0, "已到达终点", arrived=True)
-
-        waypoint = self._path[0] if self._path else goal
-        while self._path and math.dist(position, self._path[0]) <= 0.012:
+        # Measure progress towards the current bend. A detour can initially
+        # increase the distance to the destination. Count elapsed time once.
+        while (len(self._path) > 1 and math.dist(position, self._path[0]) * self.map_span_m <= 600
+               and self._segment_clear(position, self._path[1])):
             self._path.pop(0)
-        waypoint = self._path[0] if self._path else goal
+            self._last_distance = None
+        if not self._path:
+            return None
+        waypoint = self._path[0] if len(self._path) > 1 else goal
+        distance = math.dist(position, waypoint)
+        tolerance = max(50 / self.map_span_m, 1 / pixel_span if pixel_span else 0)
+        if self._last_distance is None or distance <= self._last_distance - tolerance:
+            self._last_progress_at = now
+            self._last_distance = distance
+        elif now - self._last_progress_at >= 15:
+            self._path = self._plan(position, goal)
+            self._last_progress_at = now
+            self._last_distance = None
+            if not self._path:
+                return None
+            waypoint = self._path[0]
         desired = math.atan2(waypoint[1] - position[1], waypoint[0] - position[0])
 
         best_heading = desired
@@ -225,10 +230,13 @@ class TrainedHelm:
                 best_clearance = clearance
                 best_heading = candidate
                 best_offset = offset_deg
+                if clearance >= MAX_CLEARANCE_M:
+                    break
         self._avoid_side = (0 if best_clearance >= MAX_CLEARANCE_M
                             else 1 if best_offset > 0 else -1 if best_offset < 0 else self._avoid_side)
         error = (best_heading - bow + math.pi) % (2 * math.pi) - math.pi
-        rudder = max(-1.0, min(1.0, error * 2.2))
+        corrected = error - coast_angle
+        rudder = max(-1.0, min(1.0, corrected * 2.2))
         if best_clearance < 650:
             throttle = 0.25
         elif best_clearance < 1100:
@@ -237,7 +245,7 @@ class TrainedHelm:
             throttle = 0.75
         else:
             error_deg = abs(math.degrees(error))
-            throttle = 0.75 if error_deg >= 30 else 0.9 if error_deg >= 15 else 1.0
+            throttle = 0.5 if error_deg >= 30 else 0.75 if error_deg >= 15 else 1.0
         if distance_to_goal < 0.02:
             throttle = min(throttle, 0.75)
         reason = (

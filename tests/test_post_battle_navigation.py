@@ -117,6 +117,41 @@ def test_false_commander_shape_during_transition_keeps_queue():
     click.assert_called_once()
 
 
+def test_continue_stops_retrying_as_soon_as_orange_countdown_appears():
+    image = np.zeros((900, 1600, 3), dtype=np.uint8)
+    vision = Mock()
+    vision.classify_screen.side_effect = [ScreenState.RESULTS, ScreenState.UNKNOWN]
+    vision.countdown_action_box.return_value = (720, 862, 880, 883)
+    backend = Mock()
+    backend.recognize.return_value = [OcrToken("开始战斗", .99)]
+    with (
+        patch.object(port_navigator, "_capture", return_value=image),
+        patch.object(port_navigator, "results_requeue_action_point", return_value=(500, 700)),
+        patch.object(port_navigator, "_click_local", return_value=True) as click,
+        patch.object(port_navigator.time, "sleep"),
+    ):
+        assert port_navigator.queue_next_battle(vision=vision, backend=backend)
+    click.assert_called_once()
+    vision.in_no_commander_confirmation.assert_not_called()
+
+
+def test_pause_during_continue_ocr_blocks_click():
+    vision = Mock()
+    vision.classify_screen.return_value = ScreenState.RESULTS
+    paused = [False]
+    def locate(*_):
+        paused[0] = True
+        return (500, 700)
+    with (
+        patch.object(port_navigator, "_capture", return_value=object()),
+        patch.object(port_navigator, "results_requeue_action_point", side_effect=locate),
+        patch.object(port_navigator, "_click_local") as click,
+    ):
+        assert not port_navigator.queue_next_battle(
+            vision=vision, backend=Mock(), should_abort=lambda: paused[0])
+    click.assert_not_called()
+
+
 def test_capture_failure_after_requeue_click_preserves_entry_lock():
     image = np.zeros((900, 1600, 3), dtype=np.uint8)
     vision = Mock()

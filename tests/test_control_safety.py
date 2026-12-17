@@ -272,7 +272,11 @@ def test_resume_is_honoured_during_a_temporary_pause(tmp_path):
         patch("control_server.RESUME_PATH", tmp_path / "resume.request"),
         patch("control_server.STOP_PATH", tmp_path / "stop.request"),
         patch("control_server.LOG_PATH", tmp_path / "runtime.log"),
-        patch("control_server.find_game_window", return_value=[]),
+        patch("control_server.find_game_window", return_value=[]) as windows,
     ):
         assert manager.resume() is True
         assert (tmp_path / "resume.request").exists()
+        windows.assert_not_called()
+        status = manager.status()
+        assert status["state"] == "recovering"
+        assert not status["paused_by_user"]

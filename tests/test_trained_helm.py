@@ -60,6 +60,38 @@ def test_heading_is_normalized_before_steering():
     assert math.isfinite(command.rudder)
     assert -1 <= command.rudder <= 1
 
+
+def test_waypoint_stall_uses_elapsed_seconds_and_accumulated_pixel_progress(monkeypatch):
+    helm = TrainedHelm()
+    plans = []
+
+    def route(start, goal):
+        plans.append(start)
+        return [(.2, .2), goal]
+
+    monkeypatch.setattr(helm, "_plan", route)
+    for tick in range(81):
+        # Travel away from the final goal toward the first bend, then stop.
+        y = .5 - min(tick, 40) / 300
+        helm.plan(position=(.2, y), heading=(0., -1.), goal=(.8, .5),
+                  islands=[], now=tick / 4, pixel_span=300)
+    assert len(plans) == 1
+    helm.plan(position=(.2, y), heading=(0., -1.), goal=(.8, .5),
+              islands=[], now=26., pixel_span=300)
+    assert len(plans) == 2
+
+
+def test_fresh_yaw_releases_helm_before_overshoot():
+    from strategy.helm_model import HelmModel
+
+    helm = TrainedHelm()
+    args = dict(position=(.2, .5), heading=(1., -.09), goal=(.8, .5), islands=[], now=1.)
+    assert helm.plan(**args).rudder > .1
+    model = HelmModel(16., held_rudder=True)
+    model.command(1., 0.)
+    coast = model.coast_angle(4., .08, 1., math.radians(1.), 4.)
+    assert abs(helm.plan(**args, coast_angle=coast).rudder) < .1
+
 def test_bot_uses_the_trained_helm_in_generic_route_mode():
     from bot import BattleAnalysis, BattleBot
     bot = BattleBot(1, {"strategy": {}}, vision=object(), gamepad=object())

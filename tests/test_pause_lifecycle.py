@@ -44,7 +44,27 @@ def test_continue_already_read_by_another_poll_still_requests_scene_recheck():
     assert gate.resumed
     assert not intervention.resume_scene_pending
     assert bot._port_recheck_required
+    assert reporter.updates[-1][2]["manual_intervention_active"] is False
+    assert reporter.updates[-1][2]["movement_mode"] == "idle"
     restore.assert_called_once_with(bot, "网页点击继续")
+
+
+def test_focus_failure_backs_off_and_never_reactivates_the_same_handle_twice():
+    bot = SimpleNamespace(hwnd=1234)
+    with (
+        patch("main.time.monotonic", return_value=10.) as clock,
+        patch("main.ensure_game_window_foreground", return_value=False) as focus,
+        patch("main.refresh_game_window", return_value=True) as refresh,
+    ):
+        for stamp in (10, 10.25, 10.75, 11, 12, 13, 14, 16, 17, 24):
+            clock.return_value = stamp
+            assert not ensure_bound_game_foreground(bot)
+        assert focus.call_count == refresh.call_count == 4
+        assert bot._focus_retry_at == 25
+        clock.return_value = 25
+        focus.return_value = True
+        assert ensure_bound_game_foreground(bot)
+        assert bot._focus_retry_at == 0
 
 
 def test_missing_game_window_during_pause_remains_recoverable():
@@ -262,3 +282,63 @@ def test_pause_release_restores_foreground_only_after_gate_is_clear():
         assert restore_game_foreground_after_pause(bot, "自动暂停已解除")
 
     focus.assert_called_once_with(1234)
+
+
+def test_locked_desktop_skips_activation_attempts_and_logs_once(caplog):
+    game_window._FOREGROUND_WARN_LAST.clear()
+    try:
+        with (
+            patch("core.window.is_game_window", return_value=True),
+            patch("core.window._foreground_matches", return_value=False),
+            patch("core.window.input_desktop_locked", return_value=True),
+            patch("core.window.activate_window") as activate,
+            patch("core.window.time.sleep"),
+            caplog.at_level("WARNING", logger="window"),
+        ):
+            assert not game_window.ensure_game_window_foreground(1234)
+            assert not game_window.ensure_game_window_foreground(1234)
+    finally:
+        game_window._FOREGROUND_WARN_LAST.clear()
+    activate.assert_not_called()
+    locked = [record for record in caplog.records if "桌面已锁定" in record.getMessage()]
+    assert len(locked) == 1
+
+
+def test_hidden_window_foreground_warning_is_throttled(caplog):
+    game_window._FOREGROUND_WARN_LAST.clear()
+    try:
+        with (
+            patch("core.window.is_game_window", return_value=False),
+            caplog.at_level("WARNING", logger="window"),
+        ):
+            assert not game_window.ensure_game_window_foreground(4321)
+            assert not game_window.ensure_game_window_foreground(4321)
+    finally:
+        game_window._FOREGROUND_WARN_LAST.clear()
+    hidden = [record for record in caplog.records if "目标窗口不是可见" in record.getMessage()]
+    assert len(hidden) == 1
+
+
+def test_pause_restore_failure_diagnostics_are_throttled(caplog):
+    bot = SimpleNamespace(hwnd=1234, intervention=None)
+    clock = [1000.0]
+    with (
+        patch("main.ensure_bound_game_foreground", return_value=False),
+        patch("main._WINDOW_LOG_CLOCK", side_effect=lambda: clock[0]),
+        caplog.at_level("INFO", logger="runner"),
+    ):
+        assert not restore_game_foreground_after_pause(bot, "测试恢复")
+        clock[0] = 1002.0
+        assert not restore_game_foreground_after_pause(bot, "测试恢复")
+        clock[0] = 1035.0
+        assert not restore_game_foreground_after_pause(bot, "测试恢复")
+    attempts = [
+        record for record in caplog.records
+        if "尝试恢复《战舰世界》前台" in record.getMessage()
+    ]
+    failures = [
+        record for record in caplog.records
+        if "自动暂停已解除，但本次恢复游戏前台失败" in record.getMessage()
+    ]
+    assert len(attempts) == 2
+    assert len(failures) == 2

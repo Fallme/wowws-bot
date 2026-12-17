@@ -54,6 +54,15 @@ class HelmModel:
         self.updated_at = now
         return self.actual
 
+    def coast_angle(self, now, speed_km_s, radius_km, yaw_rate, yaw_response_seconds):
+        """Heading change in radians after releasing A/D at the current speed."""
+        rudder = self.advance(now)
+        # As the rudder returns linearly to zero its remaining impulse is
+        # triangular. The existing angular velocity decays independently.
+        turn_rate = rudder * speed_km_s / radius_km
+        slew_angle = .5 * turn_rate * abs(rudder) * self.shift_seconds
+        return slew_angle + (yaw_rate if yaw_rate is not None else turn_rate) * yaw_response_seconds
+
     def command(self, value, now):
         self.advance(now)
         # A held keys requests full rudder; the physical rudder still slews.

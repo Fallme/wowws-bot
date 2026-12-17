@@ -55,6 +55,15 @@
         </div>
         <div class="header-tools">
           <button type="button" class="update-chip" id="openHelm" aria-haspopup="dialog" aria-controls="helmDialog" title="打开海图试航">测试</button>
+          <div class="update-panel" id="browserFixPanel">
+            <button type="button" class="update-chip" id="browserFixChip" aria-haspopup="dialog" aria-expanded="false" title="修复游戏内置浏览器（军械库/造船厂等）打不开的问题">浏览器修复</button>
+            <div class="update-popover" id="browserFixPopover" role="dialog" aria-label="内置浏览器修复" hidden>
+              <div class="update-head"><strong>内置浏览器修复</strong><button type="button" class="update-close" id="browserFixClose" aria-label="关闭">×</button></div>
+              <p class="update-note" id="browserFixNote">检测游戏内置浏览器的代理与缓存问题；不依赖 Clash。</p>
+              <div class="update-actions"><button type="button" class="update-check" id="browserFixRun">开始修复</button></div>
+              <pre class="ai-operator-log" id="browserFixDetail" hidden></pre>
+            </div>
+          </div>
           <div class="update-panel ai-panel" id="aiPanel">
             <button type="button" class="update-chip ai-chip" id="aiChip" aria-haspopup="dialog" aria-expanded="false" title="AI 接管（默认隐藏，点开配置）">AI</button>
             <div class="update-popover ai-popover" id="aiPopover" role="dialog" aria-label="AI 接管" hidden>
@@ -258,7 +267,7 @@
       </section>
     </main>
     <script src="/minimap.js?v=20261206_trail" defer></script>
-    <div class="toast" id="toast" role="status"></div><script src="/update-panel.js?v=20261209_report" defer></script><script src="/theme-switcher.js?v=20261209_window" defer></script><script src="/preparation.js?v=20261205_1" defer></script><script src="/app.js?v=20261209_kbclick" defer></script>
+    <div class="toast" id="toast" role="status"></div><script src="/update-panel.js?v=20261209_report" defer></script><script src="/browser-fix.js?v=20261217_fix" defer></script><script src="/theme-switcher.js?v=20261209_window" defer></script><script src="/preparation.js?v=20261205_1" defer></script><script src="/app.js?v=20261209_kbclick" defer></script>
   <dialog id="helmDialog" aria-label="海图试航" style="width:min(1100px,94vw);height:min(850px,92vh);padding:0;border:1px solid var(--line-2,#777);border-radius:9px;background:var(--surface,#fff)">
   <form method="dialog" style="height:40px;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-bottom:1px solid var(--line,#ddd);color:var(--ink,currentColor)"><strong>海图试航</strong><button type="submit" aria-label="关闭海图试航" title="关闭" style="width:28px;height:28px;padding:0;border:1px solid var(--line-2,#ccd1d2);border-radius:50%;background:var(--surface-2,#f4f5f6);color:inherit;font:20px/1 system-ui;cursor:pointer">×</button></form>
   <iframe title="模拟驾驶大地图" style="display:block;border:0;width:100%;height:calc(100% - 40px)"></iframe>

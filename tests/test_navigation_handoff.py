@@ -75,6 +75,69 @@ def make_bot():
     return bot, controls
 
 
+def test_slow_fresh_captures_still_detect_stationary_ship():
+    watchdog = NativeRouteWatchdog()
+    for stamp in (0, 6, 12, 18):
+        assert not watchdog.stalled(stamp, (.4, .4), 0)
+    assert watchdog.stalled(24, (.4, .4), 0)
+    assert not watchdog.stalled(37, (.4, .4), 0)
+
+
+def test_route_loss_cannot_span_pause_gap_or_unreadable_text():
+    bot, controls = make_bot()
+    bot.enable_opening_autopilot("test")
+    for stamp, value in [(0, True), (3, False), (6, False), (9, None),
+                         (12, False), (15, False), (40, False), (43, False)]:
+        bot._observe_route_indicator(value, stamp)
+        assert not bot._autopilot_hud_lost_pending
+    bot._observe_route_indicator(False, 46)
+    assert bot._autopilot_hud_lost_pending
+    bot.mark_manual_pause()
+    assert not bot._autopilot_hud_lost_pending
+    bot.finish_manual_pause()
+    for stamp in (50, 53, 56):
+        bot._observe_route_indicator(False, stamp)
+    bot._execute_rules(None, 57)
+    assert bot.autopilot_retry_pending
+    assert bot.native_autopilot_abandoned
+    assert controls.takeovers == 1
+
+
+def test_continue_during_analysis_defers_commands_until_scene_recheck():
+    bot, controls = make_bot()
+    bot.enable_opening_autopilot("test")
+    bot._autopilot_hud_lost_pending = True
+    bot.intervention.resume_scene_pending = True
+    bot._execute_rules(None, 12)
+    assert bot.intervention.resume_scene_pending
+    assert not bot._autopilot_hud_lost_pending
+    assert not controls.takeovers
+
+
+def test_zero_hp_skips_route_and_speed_and_results_can_still_end_battle():
+    import numpy as np
+    from unittest.mock import Mock
+    from core.ui import ScreenState
+
+    bot, controls = make_bot()
+    bot.enable_opening_autopilot("test")
+    bot.vision = SimpleNamespace(
+        grab=Mock(return_value=np.zeros((200, 300, 3), np.uint8)),
+        classify_screen=Mock(side_effect=[ScreenState.BATTLE, ScreenState.BATTLE,
+                                         ScreenState.RESULTS, ScreenState.RESULTS]),
+        read_health_fraction=Mock(return_value=0.),
+        read_autopilot_enabled_text=Mock(return_value=False),
+        read_speed_knots=Mock(return_value=None),
+    )
+    bot._record_health_transition = Mock()
+    bot._finish_tick = Mock()
+    bot._keep_fixed_window_size = Mock()
+    assert [bot.combat_tick() for _ in range(4)] == ["waiting"] * 3 + ["ended"]
+    bot.vision.read_speed_knots.assert_not_called()
+    bot.vision.read_autopilot_enabled_text.assert_not_called()
+    assert not controls.takeovers
+
+
 def test_arrival_and_failure_establish_control_once_and_disable_native_rearm():
     bot, controls = make_bot()
     bot.enable_opening_autopilot("test")

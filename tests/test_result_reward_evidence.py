@@ -73,20 +73,9 @@ def test_result_ocr_and_success_evidence_use_fresh_frames_after_cached_battle(tm
     assert all(args.args[0] is frame for args, frame in zip(reader.read.call_args_list, frames))
     assert reader.read.call_count == 3
     assert "result_rewards" not in bot._blockage_traces
-    folders = list(tmp_path.glob("result_rewards_*"))
-    assert len(folders) == 1
-    rows = retained_rows(folders[0])
-    observation = next(row for row in rows if row["phase"] == "observation")
-    assert observation["details"] == {
-        "source": "fresh_capture", "reward_surface": True, "battle_hud": False,
-    }
-    assert saved_marker(folders[0], observation) == 20
-    success = rows[-1]
-    assert success["phase"] == "result" and success["action"] == "reward_consensus"
-    assert success["details"]["values"] == rewards.resource_values()
-    assert success["details"]["outcome"] == "recognized"
-    assert success["details"]["battle_outcome"] == "victory"
-    assert saved_marker(folders[0], success) == 60
+    # A clean two-frame settlement is not a blockage: it must not create a
+    # wows_blockages/result_rewards_* diagnostic folder.
+    assert not list(tmp_path.glob("result_rewards_*"))
 
 
 def test_retries_keep_same_trace_and_prior_failure_frames_when_consensus_succeeds(tmp_path):

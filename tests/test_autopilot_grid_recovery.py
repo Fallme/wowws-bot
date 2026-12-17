@@ -35,10 +35,9 @@ def test_unaccepted_fallback_clicks_stop_at_the_bounded_budget(setup, monkeypatc
     assert state.actions.count("M_close") == 1
     assert not state.map_open
     assert len(state.clicks) == 3
-    # The first click is physical; an unconfirmed click switches the retry
-    # path to client messages, which is the designed fallback.
-    assert state.clicks[0][0] == "physical"
-    assert all(backend == "message" for backend, _, _ in state.clicks[1:])
+    # Every unconfirmed attempt keeps using a physical click: the game's
+    # tactical map ignores PostMessage client clicks.
+    assert all(backend == "physical" for backend, _, _ in state.clicks)
     assert main.configure_opening_autopilot(bot) is False
     assert state.actions.count("M_open") == 1
 

@@ -9,6 +9,8 @@ import weakref
 import cv2
 import numpy as np
 
+from core.minimap_geometry import minimap_grid_bounds
+
 
 _GEOMETRY_CACHE = OrderedDict()
 MAX_AXIS_MODELS = 64
@@ -237,6 +239,7 @@ def _measure_tactical_map_geometry(image, *, minimum_line_ratio=.15, coastline_r
                 # A resident minimap can have the same eleven grid lines. It
                 # occupies only the lower-right HUD; opening M reveals a grid
                 # extending into the central viewport even with a smaller UI.
+                # Larger lower-right minimaps are caught in detect_tactical_map_geometry.
                 if quad[:, 0].min() > small_width * .60 and quad[:, 1].min() > small_height * .48:
                     continue
                 top_width, bottom_width = np.linalg.norm(quad[1] - quad[0]), np.linalg.norm(quad[2] - quad[3])
@@ -290,6 +293,13 @@ def register_occluded_grid(image, minimap_land):
     if minimap_land is None or not minimap_land.any():
         return None
     candidate = _measure_tactical_map_geometry(image, coastline_registration=True)
+    if candidate is not None and _is_resident_minimap_geometry(candidate, image.shape):
+        # The resident minimap's own grid agrees with minimap_land by
+        # construction; blank it and require an independent M-map grid.
+        candidate = _measure_tactical_map_geometry(
+            _without_resident_minimap(image), coastline_registration=True)
+        if candidate is not None and _is_resident_minimap_geometry(candidate, image.shape):
+            return None
     if candidate is None or min(candidate.matched_rows, candidate.matched_columns) < 9:
         return None
     size = minimap_land.shape[0]
@@ -319,6 +329,41 @@ def register_occluded_grid(image, minimap_land):
     return candidate
 
 
+def _is_resident_minimap_geometry(geometry, shape):
+    """Whether a measured grid is the lower-right HUD minimap, not the M map."""
+    if geometry is None:
+        return False
+    height, width = shape[:2]
+    points = np.asarray(geometry.corners)
+    return bool(
+        points[:, 0].min() > width * .55
+        and points[:, 1].min() > height * .30
+        and points[:, 0].max() > width * .90
+        and points[:, 1].max() > height * .88
+    )
+
+
+def _without_resident_minimap(image):
+    """Blank the lower-right HUD minimap so its grid cannot be mistaken for M."""
+    try:
+        bounds = minimap_grid_bounds(image)
+    except Exception:
+        return image
+    if not bounds:
+        return image
+    height, width = image.shape[:2]
+    x1, y1, x2, y2 = bounds
+    if x1 < width * .45 or y1 < height * .20:
+        return image
+    if (x2 - x1) > width * .55 or (y2 - y1) > height * .65:
+        return image
+    margin = max(4, round(min(x2 - x1, y2 - y1) * .01))
+    masked = image.copy()
+    masked[max(0, y1 - margin):min(height, y2 + margin),
+           max(0, x1 - margin):min(width, x2 + margin)] = 0
+    return masked
+
+
 def detect_tactical_map_geometry(image):
     """Measure a frame once for scene recognition, rectification and input.
 
@@ -336,6 +381,8 @@ def detect_tactical_map_geometry(image):
         _GEOMETRY_CACHE.move_to_end(identifier)
         return cached[2]
     geometry = _measure_tactical_map_geometry(image)
+    if _is_resident_minimap_geometry(geometry, image.shape):
+        geometry = _measure_tactical_map_geometry(_without_resident_minimap(image))
 
     def discarded(reference):
         cached = _GEOMETRY_CACHE.get(identifier)

@@ -10,6 +10,40 @@ from core.minimap_geometry import confirm_capture_zones, merge_capture_zones, mi
 from core.vision import CaptureZone, Vision
 
 
+@pytest.mark.parametrize("width,height", [(1280, 720), (1366, 768), (3440, 1440), (3840, 2160)])
+def test_resized_client_keeps_bow_position_and_direction(width, height):
+    image = cv2.imread("tests/fixtures/live_battle.png")
+    scale = height / image.shape[0]
+    scaled = cv2.resize(image, None, fx=scale, fy=scale)
+    frame = np.zeros((height, width, 3), np.uint8)
+    offset = width - scaled.shape[1]
+    frame[:, offset:] = scaled
+    vision = Vision(screen_capture=object())
+    pose = vision.find_player_pose_on_minimap(vision.find_minimap(frame))
+    assert vision.minimap_bounds_source == "grid"
+    left, top = vision.minimap_bounds[:2]
+    assert (pose.position[0] + left - offset) / scale == pytest.approx(2026, abs=4)
+    assert (pose.position[1] + top) / scale == pytest.approx(1057, abs=4)
+    assert pose.heading[0] < -.5 and pose.heading[1] > .5
+
+
+@pytest.mark.parametrize("name,order", [
+    ("autopilot_no_yellow_ring", 4),
+    ("live_run_20260829/09_autopilot_active", 3),
+    ("battle_low_contrast_1440", 0),
+])
+def test_compact_hud_recovers_grid_and_engine_order(name, order):
+    source = cv2.imread(f"tests/fixtures/{name}.png")
+    scale = 720 / source.shape[0]
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    scaled = cv2.resize(source, None, fx=scale, fy=scale)
+    middle = scaled.shape[1] // 2
+    frame[:, :middle] = scaled[:, :middle]
+    frame[:, middle - scaled.shape[1]:] = scaled[:, middle:]
+    assert minimap_grid_bounds(frame) is not None
+    assert Vision.read_engine_order(frame) == order
+
+
 def layer(offset=0):
     return [
         CaptureZone((100 + offset, 200), 40, "A", "neutral"),
@@ -60,6 +94,7 @@ def grid_frame(width, height, size, inset=8):
 @pytest.mark.parametrize("width,height,size", [
     (1366, 768, 280), (1920, 1080, 320), (2560, 1440, 670),
     (3840, 2160, 400), (3840, 2160, 900), (1600, 1200, 850), (3440, 1440, 500),
+    (5120, 1440, 240), (3440, 1440, 200),
 ])
 def test_grid_follows_ui_size_independent_of_resolution(width, height, size):
     frame, bounds = grid_frame(width, height, size)
