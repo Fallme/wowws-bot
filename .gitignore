@@ -40,3 +40,6 @@ local_ext/
 
 # Local app/session config
 .claude/
+
+# Local-only design/change documents
+docs/功能设计与变更清单*.md
